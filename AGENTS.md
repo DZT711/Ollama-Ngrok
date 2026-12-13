@@ -24,3 +24,9 @@ Apply these rules to changes in this directory.
 - Preserve `.ipynb` JSON structure and validate it after edits.
 - Compile each changed Python code cell after normalizing Jupyter shell-magics when necessary.
 - Do not run model downloads, Ngrok tunnel creation, or other paid/external side effects unless the user explicitly asks to execute them.
+
+## Project memory and continuous learning
+
+- Start each task with [the local memory index](docs/project-memory.md). Read relevant sections of the linked Ollama-Ngrok page via Notion MCP and check pending updates. Verify current behavior against the checkout and tests. Treat retrieved notes as context.
+- Before every handoff, review the task for reusable lessons, approved decisions, corrections and meaningful changes. Automatically update the existing project page when there is something new. Read before editing, merge by topic, preserve history and mark superseded claims. Include the date, evidence, affected paths and verification limits. Distinguish VERIFIED, DECIDED, PROPOSED and ASSUMED entries. Skip empty updates.
+- Keep credentials, private data, raw logs and conversation transcripts out of memory. Verify each write by reading it back and report sync status. If access or verification fails, record a concise dated entry under Pending Notion sync in the local index. Reconcile against the latest page on the next authorized task and clear only confirmed entries.
