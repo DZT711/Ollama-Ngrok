@@ -1,7 +1,7 @@
 # Ollama-Ngrok | Coding-agent platform implementation plan
 
 **Review draft · 13 December 2026 · approval pending**  
-Baseline d6a4a13 plus local notebook edits. This document proposes changes only. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
+Refinement against checkout `1992c83` on 13 December 2026. This document proposes changes only. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
 
 ## 1. Audit and decision
 
@@ -9,17 +9,39 @@ Baseline d6a4a13 plus local notebook edits. This document proposes changes only.
 |---|---|---|
 | Cells 1–3 | Stop control, optional nvidia-smi, Ollama installer, process management and ngrok reconnect. Cell 3 sets OLLAMA_HOST to 0.0.0.0:11434, wildcard origins and auto-start. The monitor checks /api/version. | Close direct exposure first. Bind loopback, remove wildcard origins, revoke old tunnel ownership, check gateway readiness on start and reconnect. |
 | Cells 4–5 | Dynamic versioned Llama bootstrap, official library HTML discovery, page navigation, cached six-worker heuristic filtering, parameter variants, local pulls and confirmed exact-tag removal. Index reads a single page and some metadata caches are unbounded. | Follow source pagination to exhaustion with deduplication, cycle detection and partial labels on failure. Bound caches without losing later pages. Add exact-digest verified results alongside family estimates. |
-| Cell 6 | 911 source lines in one cell, nested synchronous functions, per-tag history, warm-up, streaming text, reasoning, hybrid Web Fetch, optional clipboard bridge, attachments up to 1 GiB, context ring, manual compaction. | Extract runtime and transport. Tool follow-up drops tools, stored history omits calls/results, stream reconstruction keeps text only. Auto Grow uses a rough byte estimate, 80% threshold and 16K ceiling without memory admission. UI cancellation needs a responsive event loop. |
-| Deployment and tests | No tracked gateway, reusable package, dependency lock, Cells 7–8 or tracked test suite. Trailing shell cell starts another blocking server before diagnostics. | Move diagnostics into Cell 2/3. Preserve legacy manager commands. Add reproducible offline tests and explicit live modes. |
-| Evidence | JSON parsed and all seven code cells compiled after shell normalization. Prior project notes record mocked tests and a browser widget failure. | Live GPU performance, real clipboard behavior, model quality, client compatibility and tunnel authorization remain unverified. |
+| Cell 6 | 1,349 source lines in one cell, nested synchronous functions, per-tag history, warm-up, streaming text, reasoning, hybrid Web Fetch, optional clipboard bridge, attachments up to 1 GiB, context ring, manual compaction. | Extract runtime and transport. Tool follow-up drops tools, stored history omits calls/results, stream reconstruction keeps text only. Auto Grow uses a rough byte estimate, 80% threshold and 16K ceiling without memory admission. UI cancellation needs a responsive event loop. |
+| Deployment and tests | No tracked gateway, reusable package, dependency lock, Cells 7–8 or tracked test suite. The current file ends at Cell 6. Earlier ad hoc pull and list cells were diagnostics. | Move diagnostics into Cell 2/3. Preserve legacy manager commands. Add reproducible offline tests and explicit live modes. |
+| Evidence | JSON inspected, six code cells. Earlier saved pull/list output disagreed with live local and tunneled inventories. Prior project notes record mocked tests and a browser widget failure. | Live GPU performance, real clipboard behavior, model quality, client compatibility and tunnel authorization remain unverified. |
 
 **Deployment constraint.** Google lists remote proxies among prohibited activities on managed Colab and further limits free runtimes. Use managed Colab for interactive local development within provider rules. Disable tunnel controls there by default. Use a self-managed machine or permitted VM for external serving. Check provider policy before enabling Codespaces forwarding or tunnels. Never use a paid subscription as proof of authorization. [Colab FAQ](https://research.google.com/colaboratory/faq.html)
+
+### Priority and ownership matrix
+
+Read top to bottom when work or resources conflict. Priority ranks product outcomes. Milestones specify delivery order. Existing P0 gates stand even when every optional feature is off.
+
+| Rank | Outcome | Audit and scope | Gate |
+|---|---|---|---|
+| 1 | Reliable coding inference | Notebook chat exists. Gateway isolation, cancellation and live model identity checks remain planned. | P0 |
+| 2 | 9Router + Kilo Code | Existing client and router own tools and routing. Qualify the deployed pair. | P0 |
+| 3 | Coding accuracy and reliable calls | Extend planned coding and protocol fixtures to guard every optimization. | P0 onward |
+| 4 | Resource efficiency | Warm-up, retention and context growth exist. Ollama handles placement and KV. Admission, accounting and rollback are planned endpoint work. | P0 safety, P1 tuning |
+| 5 | Embeddings and indexing | Native APIs exist upstream. No tracked endpoint validation or indexing tests. Kilo owns indexing. Reuse routing where verified. | Early P1, optional providers later |
+| 6 | General agents | Preserve managed API and MCP work. Endpoint RAG, vector stores, hybrid retrieval, reranking and durable knowledge stay optional. | P1 managed, P2 extensions |
+| 7 | Advanced backends and distributed systems | Experimental engine integrations only. Exclude generic VRAM compression and duplicate serving stacks. | P3 |
+| 8 | Fine-tuning and continuous model improvement | Retain separate, consented evaluation pipeline. | P4 |
+
+**Runtime identity gate.** In Cells 3, 7 and 8 compare a fresh gateway instance ID, configured origin, backend version and selected tag/digest from the active kernel and intended gateway. Verify the serving inventory locally before manual Start. Check the authenticated public route after Start and on reconnect. An empty list, stale instance or digest mismatch blocks readiness and closes any owned exposure. Show the failing hop and refresh instructions. Saved notebook outputs cannot establish live state. Never trigger a pull as recovery.
 
 ## 2. Ownership and request flow
 
 ```mermaid
 flowchart LR
  K[Kilo Code and its tools] --> R[9Router]
+ K --> I[Kilo indexer and vector store]
+ I -->|Embedding requests via router| R
+ I -->|Direct local qualification| G
+ G -->|Early P1| Q[Embedding validation and background queue]
+ Q --> B
  R --> N[ngrok HTTPS]
  N --> G[Loopback gateway]
  G --> P[Protocol validation and pass-through]
@@ -36,7 +58,7 @@ flowchart LR
 - **Kilo** owns repository access, user approvals, tool execution, history and planning. **9Router** owns aliases, provider choice, credentials for upstreams and any necessary client conversion. Disable provider fallback, rewriting and prompt compression for conformance runs so another model cannot pass the test.
 - **Gateway** authenticates, constrains routes and resources, correlates requests and streams results. **Protocol adapters** validate the supported feature subset and preserve the wire format whenever possible. **Ollama** owns templates, inference, residency, KV allocation and native scheduling.
 - **Managed runtime** alone assembles notebook prompts and tool results, controls budgets and maintains managed state. **MCP** connects approved tools with explicit location and permissions. A standard API request never invokes a notebook tool. No sharing of notebook histories with API clients.
-- **Backend contract** exposes version, list, describe, running, load, unload, streaming inference, cancellation and optional embeddings. Return typed capability and error records. Missing backend functions remain unavailable. Raw pass-through requests do not round-trip through a lossy common message schema.
+- **Backend contract** exposes version, list, describe, running, load, unload, streaming inference, cancellation and optional early P1 embeddings. Return typed capability and error records. Missing backend functions remain unavailable. Raw pass-through requests do not round-trip through a lossy common message schema.
 - **Registry** joins reported metadata, measured resources, test evidence and client versions. Separate native, managed and harness results. Record exact tag/digest, architecture, quantization, template hash, native and tested context, output limit, modalities, reasoning levels, single/multiple tools, structured output, embeddings, streaming and provenance. Unknown fields stay unknown.
 
 ```mermaid
@@ -96,13 +118,32 @@ Target Python 3.11–3.13 initially, subject to a clean install matrix. Base use
 | P0 operations | /health, /ready, /capabilities | Minimal public liveness. Authenticate readiness and filtered capability discovery. Keep metrics, docs, traces and detailed diagnostics local. |
 | P1 | /v1/responses, /v1/messages | Qualify direct upstream stateless Responses and supported Anthropic subsets. Explicitly reject unsupported state, blocks, tools or budgets. Validate each protocol’s streaming and error events. |
 | P1 managed | POST /agent/chat | Authenticated principal plus opaque session ID, model, message, approved tool subset and optional stream. Ordered status, tool, text, usage, completion/error events. Enforce per-session locking and independent histories. |
-| P2 | /api/embed and /v1/embeddings | Enable only for verified embedding models with batch, dimension and input limits. |
+| Early P1 | POST /api/embed and POST /v1/embeddings | Separate opt-in permission, model allowlist and quota. Return ordered native embeddings or indexed OpenAI data. Apply §4.1. |
 
 Use native Ollama compatibility where tested. Preserve user messages, prompts, tools and settings for external clients. Reject over-budget requests explicitly. Preserve upstream error semantics, return correlation IDs, and fail unsupported parameters before generation. Handle errors after stream start in protocol-native form. Validate the original and forwarded requests using synthetic fixtures. [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) · [Anthropic limitations](https://docs.ollama.com/api/anthropic-compatibility)
 
 **Primary route.** Configure a custom OpenAI-compatible upstream in 9Router at the gateway HTTPS base plus /v1. Store the gateway credential only in that provider. Configure Kilo against the actual 9Router base, commonly http://localhost:20128/v1, using its separate router credential and discovered alias. Generate examples only with verified model IDs, context and output budgets. Test direct gateway, local router, actual Kilo, then public route independently. Do not assume localhost is the same machine in a remote IDE. [9Router](https://github.com/decolua/9router) · [Kilo provider configuration](https://kilo.ai/docs/ai-providers/openai-compatible)
 
 Secondary clients each need their own versioned evidence. Test OpenCode, Cline and Continue through Chat Completions, Claude Code through Messages and Codex-compatible clients through Responses where their installed versions permit it. Copilot is conditional on actual custom provider availability. Archived Roo Code is legacy best effort. Retain all four protocol targets in the release roadmap, with P0 as the first usable slice.
+
+### 4.1 Embeddings for Kilo indexing
+
+[Kilo indexing](https://kilo.ai/docs/customize/context/codebase-indexing) owns opt-in scanning, Tree-sitter chunking, updates, deletion, storage and [semantic search](https://kilo.ai/docs/automate/tools/semantic-search). The gateway receives bounded inputs. It never needs a checkout. Prefer Kilo's existing provider or [9Router's embeddings route](https://github.com/decolua/9router/blob/master/src/app/api/v1/embeddings/route.js) for external providers. Pin the installed builds and inspect synthetic requests at both hops. Route existence alone proves neither custom upstream forwarding nor preservation of retrieval roles. Keep credentials and explicit consent for code export at the selected provider boundary. Disable cross-provider failover.
+
+| Candidate and evidence | Qualification decision |
+|---|---|
+| [Ollama embed](https://docs.ollama.com/api/embed) and [OpenAI compatibility](https://docs.ollama.com/openai) | First local target. Check tags, show metadata and a real single and batch probe for each exact digest and route. Expose only verified models. Test native truncation control and optional dimensions separately. |
+| [Qwen3-Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-4B) and [Nomic Embed Text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) | Check the packaged revision and template. Test Qwen task instructions on queries and plain passages. Test Nomic search_query and search_document prefixes exactly once. |
+| [NVIDIA NIM and Nemotron](https://docs.nvidia.com/nim/nemo-retriever/embedding/latest/use-the-api-openai.html) | Check the specific model's input_type handling for query and passage, output dimension and normalization. |
+| [Gemini Embedding](https://ai.google.dev/gemini-api/docs/embeddings) and [Voyage](https://docs.voyageai.com/reference/embeddings-api) | Resolve Gemini task fields or prompt formatting per revision. Verify Voyage query and document modes. Compare single and batch behavior. |
+| [OpenAI-compatible](https://platform.openai.com/docs/api-reference/embeddings) and custom endpoints | Probe configured, approved bases for authentication, model revision, input formats, encoding, ordering, limits and error contracts. Add a narrow adapter only for a demonstrated gap in Kilo and 9Router. |
+
+These are candidates. No provider or installed-client combination has passed project qualification yet.
+
+1. **Role contract.** Record symmetric or paired retrieval explicitly. Require a verified signal from the client or separately configured query and passage aliases for asymmetric models. Assign formatting to one layer and verify the effective input. Reject unknown or lost roles, double formatting and incompatible profiles. Batch size and input text cannot establish intent. Where Kilo cannot express required semantics, mark that pairing unsupported.
+2. **Batch contract.** Start with text or ordered text arrays and float output. Bound items, bytes and aggregate tokens before scheduling. Reject unsupported encodings and silent truncation. Set native truncate=false for indexing. Split within provider limits, reconstruct order by validated indices and check count, finite numbers and exact width for every vector. Reject the entire response on partial or malformed results. Never pad, slice or silently normalize vectors.
+3. **Index identity.** Fingerprint provider/deployment, immutable model revision or digest, dimensions, preprocessing, paired role templates, pooling, normalization, truncation and all vector-affecting config. Resolve aliases before comparison. Require a stable revision guarantee for persistent use. Bind the fingerprint to the Kilo collection or a versioned operator-managed index mapping. On drift stop reads and writes, invalidate affected caches and require Kilo to rebuild a fresh collection before switching. Verify rebuild and deletion through Kilo. If binding cannot be enforced or demonstrated, withhold qualification. Equal widths alone prove nothing.
+4. **Cache and recovery.** Optional memory-only LRU keyed by principal, workspace, fingerprint, role and input hash. Bypass without trusted scope. Bound bytes, entries and TTL, purge on access revocation, deletion and profile changes. Never log source text or cache errors. Apply per-principal request and token quotas, queue deadlines and cancellation on disconnect. Return 429 with Retry-After for throttling, 503 for unavailable capacity and 504 for deadline expiry. Retry at most once within deadline for a transient, safely replayable batch. Respect provider backoff and avoid duplicate paid calls. Kilo resumes indexing. Never commit partial vectors.
 
 ## 5. Configuration, resource management and caching
 
@@ -125,7 +166,41 @@ Verify native keys against the running binary, pinned source and observed behavi
 - Offer GPU Only and CPU Only only where placement can be enforced and verified. Low Memory starts at 2K with short residency. Balanced uses measured defaults. Maximum Performance favors warm residency. Maximum Capacity permits slower native offload. Long Context prioritizes tested KV headroom. Custom preserves explicit values. Keep forced GPU layers, OS swap, zram and zswap disabled unless a permitted backend or administrator provides them. No automatic operating-system changes.
 - Grow managed context in powers of two up to the lower of native, configured and measured safe limits. Use a verified matching tokenizer when available, otherwise label estimates and calibrate against actual usage. Include system/template overhead, schemas, history, current input, attachments, tool output, reasoning and output reserves. Warn before growth. Pin user goals, decisions and latest turns during managed compaction. Summarize complete call/result groups together, preserve original history until validation succeeds, and reference large artifacts by scoped ID.
 - On pressure pause admission, evict only idle owned models and restore the last working context. Allow one safe pre-output managed retry if the full request still fits. Otherwise offer compaction or a smaller model. Surface explicit errors for external requests. Record CPU fallback, OOM and throughput degradation.
-- Keep immutable metadata in bounded TTL/LRU caches keyed by version and digest. Separate pagination cursors from cache eviction. Invalidate on refresh, install, removal or version change. Reuse native model blobs and KV/prefix caching. Scope deterministic tool and later embedding caches by principal, version and immutable input hash. Disable semantic reply caching, mutable tool caching and shared private prompt caches. Disk cache opt-in with quotas. Report only directly observed hits.
+- Keep immutable metadata in bounded TTL/LRU caches keyed by version and digest. Separate pagination cursors from cache eviction. Invalidate on refresh, install, removal or version change. Reuse native model blobs and KV/prefix caching. Scope deterministic tool and early P1 embedding caches by principal, version and immutable input hash. Disable semantic reply caching, mutable tool caching and shared private prompt caches. Disk cache opt-in with quotas. Report only directly observed hits.
+
+### 5.1 Cell 3 Advanced Runtime Settings
+
+At implementation expose one validated schema through local .env, placeholder-only .env.example, Cell 3 and hardware-aware presets. These proposed APP keys belong to the application. Native Ollama keys remain in the table above. Existing OLLAMA_WEB_MODE is a notebook Web Fetch setting independent of embeddings. Optional providers and dependencies start disabled.
+
+| Application settings and proposed defaults | Rules |
+|---|---|
+| APP_EMBED_ENABLED=false, APP_EMBED_PROVIDER=ollama, APP_EMBED_MODEL, APP_EMBED_REVISION, APP_EMBED_DIMENSIONS, APP_EMBED_PROFILE, APP_EMBED_BASE_URL unset | Require selected identity, verified role profile and resolved width before enabling. Allowlist custom origins. Credentials and settings for Kilo or 9Router integrations stay with their owner. |
+| APP_EMBED_BATCH=8, APP_EMBED_MAX_TOKENS=2048, APP_EMBED_TIMEOUT_SECONDS=30, APP_EMBED_RPM=10, APP_EMBED_TPM=20000, APP_EMBED_QUEUE=2 | Positive limits per principal subject to stricter gateway and provider limits. Aggregate batch token ceiling. |
+| APP_EMBED_CACHE_MIB=0, APP_EMBED_CACHE_ENTRIES=256, APP_EMBED_CACHE_TTL_SECONDS=300 | Zero bytes disables caching. Evict at the first limit reached. |
+| APP_LLM_KEEP_ALIVE=30m, APP_EMBED_KEEP_ALIVE=0, APP_EMBED_DEVICE=auto, APP_EMBED_CONCURRENCY=1 | Independent request leases where supported. Reject placement or retention conflicts with global runner limits. |
+| APP_COMPRESSION_PRESET=balanced, APP_WEIGHT_VARIANT unset, APP_VRAM_RESERVE_PCT=15, APP_RAM_RESERVE_PCT=20 | Overlay on APP_PRESET hardware placement. Validate percentages and installed artifact digest. No automatic conversion, download or substitution. |
+
+**Apply and rollback.** Preview the effective diff, projected peak, support evidence, restart and index impact. Snapshot the last working settings with secret references. Freeze model identity, precision, KV and placement policy during active runs. Require confirmation for precision, identity, KV or restart changes. Pause admission and exposure, drain, restart owned components if needed and recheck identity, context, tools and affected embedding profiles. Commit on success. Otherwise restore the prior compatible snapshot and probe again. Stay closed on failed restore. Public restart remains manual.
+
+### 5.2 Adaptive memory policy
+
+Evaluate FP16, Q8_0, Q4_0 and other verified weight artifacts by distinct digest, independently of KV f16, q8_0 and q4_0. Verify Flash Attention prerequisites, device compatibility and observed cache type. A global KV setting can affect multiple runners. Never convert compression ratios into physical VRAM capacity.
+
+| Preset | Policy to benchmark within the measured envelope |
+|---|---|
+| Maximum Quality | Prefer approved FP16 reference where feasible. Report insufficient capacity explicitly. |
+| Balanced | Backend defaults, approved weights and measured context and concurrency. |
+| Low Memory | Single resident model, 2K initial context and short retention. Offer tested KV reductions for approval. |
+| Maximum Performance | Warm coding residency, verified Flash Attention and isolated prefix reuse. Optimize task latency. |
+| Maximum Capacity | Trial approved smaller artifacts and native CPU offload within host RAM and paging limits. |
+| Long Context | Reserve KV growth first, limit concurrency and test retention at each step. |
+| Custom | Preserve validated overrides and surface conflicts before Apply. |
+
+**Accounting.** Estimate weights from tensor formats and placement, KV from architecture-specific cache shapes, element formats, allocated slots and sequence lengths. Include quantization metadata and sharing. Calibrate computation buffers at prefill and decode peaks. Estimate runtime overhead separately from idle and loaded baselines. Sample per-device VRAM, effective system RAM, mapped resident pages, faults, swap and disk I/O at load, prefill, decode and eviction. Label unknowns, overlaps and estimates. Compare incremental peaks with each tier's headroom after reserves. Verify native memory mapping, offload and prefix reuse where observable.
+
+**Scheduling.** Give coding first admission. Stop dispatching indexing when interactive work waits. Yield between bounded batches. Cancel queued jobs immediately and propagate running cancellation where supported. Hold capacity until confirmed release. With one resident slot defer indexing until the coding lease expires or use an explicitly approved independent CPU runner. Never evict warm coding weights to admit a batch. Allow co-residency only after mixed-load measurements and verified CPU, GPU and RAM limits. Under pressure suspend indexing, reduce future concurrency and follow the existing OOM procedure. Recommend compression changes for the next approved configuration.
+
+**Research boundary.** Compare [llama.cpp controls](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) for placement and KV precision, [vLLM prefix caching](https://docs.vllm.ai/en/stable/features/automatic_prefix_caching/) for repeated prefill, [SGLang HiCache](https://docs.sglang.ai/advanced_features/hicache.html) and [LMCache](https://docs.lmcache.ai/) for tiered reuse. [CacheGen](https://arxiv.org/abs/2310.07240) studies compressed KV transfer and [KIVI](https://arxiv.org/abs/2402.02750) studies asymmetric KV quantization. [NVIDIA nvCOMP](https://docs.nvidia.com/cuda/nvcomp/index.html) provides lossless GPU codecs. None establishes an Ollama switch. P3 requires compatible backend and hardware, tenant isolation, bounded storage, deletion and corruption tests, and measured net gains including transfer, codec and disk costs. Exclude generic VRAM compression.
 
 ## 6. Managed agents, permissions and reliability
 
@@ -157,6 +232,16 @@ Profiles are cumulative where indicated. Basic chat requires T01–05, T20, T21,
 Offline mocks run without network or model pulls. Quick runs the selected profile’s core checks. Full runs all applicable checks. Benchmark uses one confirmed cold unload and three warm requests with identical fixtures. Report per-hop timings and compare the same digest and hardware. Flag a >20% median regression for investigation on repeated matched runs. Integration checks the local gateway and router. Public verification requires separate explicit action.
 
 Fingerprint reports by suite version, model digest, backend and client versions, hardware, effective nonsecret settings, tool permissions and gateway build. Recheck current health at launch. Invalidate affected evidence on drift. Require passing local auth, isolation, route and selected profile checks before manual Start. Confirm public compatibility only after real client execution.
+
+### 7.1 Additional qualification suites
+
+**Embedding contracts.** Test both protocols offline with empty, oversized, duplicate, reordered, partial, nonfinite and wrong-width outputs. Exercise missing roles, alias drift, cache isolation and expiry, throttling, disconnect and timeout recovery.
+
+**Real retrieval.** With explicit approval pin Kilo build, index backend, router version, embedding fingerprint and isolated repository. Enable indexing and verify completion. Ask paraphrased questions with known target symbols and distractors. Require each target in the top five, inspect paths and ranges, edit one function and delete another, reindex and verify stale hits disappear. Change one identity field at a time and prove stale collections cannot be queried. Record recall@5, latency, errors and coding interference.
+
+Run Kilo directly against the authenticated gateway and repeat through 9Router with a fixed embedding alias where supported. Test both protocols independently at the gateway. Use a compatible authenticated route for Kilo. Inspect synthetic payloads for role and dimension preservation. Report each path as passed, failed, blocked or unsupported. If routing loses semantics, document direct results and leave routed support unclaimed. Never weaken authentication for client compatibility.
+
+**Memory benchmark.** Freeze hardware, engine, model family, templates, tool schemas, fixtures, seeds and output budgets. Start with the approved unmodified baseline. Vary one setting at a time, record every digest and compare combined presets afterwards. Repeat cold and warm trials at short and long contexts, alone and during indexing. Measure coding task success, valid tool calls and argument fidelity, structured schema accuracy, distant fact retention, peak VRAM and RAM and savings versus baseline, paging, time to first token, generation tokens/s and end-to-end agent time. Report sample counts, medians and p95 where meaningful. Inject pressure, OOM, incompatible settings and failed restarts. Verify no mid-run mutation, coding starvation, lost tool state or leaked capacity. Require mandatory coding gates, repeatable target benefit and predeclared quality and latency budgets. Retain baseline until budgets are approved.
 
 ## 8. Technology decisions and research register
 
@@ -204,7 +289,7 @@ Each project links to its source and release list. These are observed release ex
 | Throughput | Serial admission first. Measure parallel memory amplification before increasing. | Evaluate vLLM paged attention, batching, chunked prefill, speculative decoding, tensor/pipeline parallelism and SGLang radix scheduling against matched workloads. A T4 meeting a GPU minimum does not establish usable model capacity. [vLLM requirements](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/) |
 | Storage tiers | Observe physical RAM, VRAM, disk and paging separately. Keep inference caches distinct from chat state. | LMCache only with compatible backend and measured benefit. Reject implicit swap changes and disk-as-VRAM sizing. |
 | Application layer | Build thin FastAPI policy layer, async HTTP pool and SQLite evidence store. P0 HH / ML for each. Validate authentication and isolate local files. | Avoid redistributing a second router or implementing a second IDE. Redis and distributed queues require measured multi-worker demand and a separate access model. |
-| Knowledge and training | Keep managed chat, durable consented checkpoints and retrieved documents separate. | P2 retrieval via scoped embeddings, optional FAISS and reranking after retrieval tests. P4 isolated GPU environment only after prompt, context, tools and retrieval improvements plateau. |
+| Knowledge and training | Keep managed chat, durable consented checkpoints and retrieved documents separate. | P2 optional endpoint-managed retrieval via early P1 embeddings, optional FAISS and reranking after retrieval tests. P4 isolated GPU environment only after prompt, context, tools and retrieval improvements plateau. |
 
 ## 9. Milestones, dependencies and approval gates
 
@@ -218,6 +303,9 @@ Effort bands are engineering estimates for one developer with access to test har
 | P0.4 L | Shared runtime, context, tools, inspector and responsive UI | Two-round dependent tools plus parallel reads preserve history. Invalid calls, repeated calls, interruption, unsafe URLs, memory pressure and compact recovery pass. External transcript remains unchanged. |
 | P0.5 L | Evaluation and coding fixtures | Repeatable offline suite, report export, strict profile gates and actual selected-model checks. Local Kilo via 9Router completes isolated coding fixture and independent verifier checks tests and diff. Block coding-agent claims until observed. |
 | P0.6 M | Permitted-host deployment | Manual start checks fresh local evidence, serves gateway only, denies unauthenticated access and administrative operations. External Kilo task verified separately. Stop prevents reconnect. Failed smoke test closes exposure. |
+| Early P1.1 M | After P0, local embedding routes, profile validation, cache and priority scheduling | Both contracts pass §7.1 fixtures and selected digest probes. Mixed load preserves coding gates. No provider dependency in P0. |
+| Early P1.2 M | Direct and routed Kilo indexing | Publish separate retrieval and invalidation results for each supported route. Record blockers and keep unsupported paths disabled. |
+| P1 tuning M | Native presets and safe apply after P0 baseline | Publish §7.1 comparisons and rollback drill per claimed hardware class. Optional adapters need a demonstrated gap and separate estimate. |
 | P1 L per adapter group | Responses, Messages, managed API, checkpointing, MCP interface, secondary clients, rollback and fault injection | Contract and real client evidence per claimed subset. Unsupported features fail explicitly. Resume never replays a completed mutation. Security and session tests pass across adapters. |
 | P2 L per feature | General-purpose workflows, retrieval, document and data tools, optional remote execution | Compare research, document, analysis, retrieval and multi-tool fixtures with and without enhancement. Enforce scoped permissions, deletion, provenance and approval. |
 | P3 L per backend | Alternative engines, hierarchical caches and scheduling | Require measured improvement against Ollama on target hardware without coding quality or isolation regression. Reject configurations exceeding resource budgets. |
@@ -231,5 +319,7 @@ Effort bands are engineering estimates for one developer with access to test har
 4. Update README, notebook guidance, placeholder .env.example, compatibility tables, troubleshooting and a rollback drill. Document separate router/gateway credentials, client timeout alignment, cold starts, explicit opt-in tests and provider restrictions. Publish redacted evidence and update Notion by topic after verification.
 5. Remaining release inputs are the permitted host, actual Kilo/9Router builds, selected model digest, deployment policy and acceptable latency/quality budgets. Start with measured baselines and no absolute performance promise. No supported-client claim until the route passes. Recheck on version drift. Keep the gateway off if eligibility cannot be proven.
 
-**Approval requested** for the P0 sequence, two independent execution modes and phased protocol coverage. No runtime changes are authorized by this planning document.
+6. Before P1 qualification choose the first installed embedding digest and profile, Kilo index backend, export policy, routing build and hardware-specific benchmark budgets. Determine whether installed clients preserve asymmetric roles and support reliable rebuilds. Defer extra providers or a separate CPU worker until justified.
+
+**Approval requested** for the existing P0 sequence, two independent execution modes, phased protocols, early P1 indexing and measured memory policy. No runtime changes are authorized by this planning document.
 
