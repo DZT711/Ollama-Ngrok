@@ -1,0 +1,235 @@
+# Ollama-Ngrok | Coding-agent platform implementation plan
+
+**Review draft · 13 December 2026 · approval pending**  
+Baseline d6a4a13 plus local notebook edits. This document proposes changes only. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
+
+## 1. Audit and decision
+
+| Area | Observed in the working tree | Required change |
+|---|---|---|
+| Cells 1–3 | Stop control, optional nvidia-smi, Ollama installer, process management and ngrok reconnect. Cell 3 sets OLLAMA_HOST to 0.0.0.0:11434, wildcard origins and auto-start. The monitor checks /api/version. | Close direct exposure first. Bind loopback, remove wildcard origins, revoke old tunnel ownership, check gateway readiness on start and reconnect. |
+| Cells 4–5 | Dynamic versioned Llama bootstrap, official library HTML discovery, page navigation, cached six-worker heuristic filtering, parameter variants, local pulls and confirmed exact-tag removal. Index reads a single page and some metadata caches are unbounded. | Follow source pagination to exhaustion with deduplication, cycle detection and partial labels on failure. Bound caches without losing later pages. Add exact-digest verified results alongside family estimates. |
+| Cell 6 | 911 source lines in one cell, nested synchronous functions, per-tag history, warm-up, streaming text, reasoning, hybrid Web Fetch, optional clipboard bridge, attachments up to 1 GiB, context ring, manual compaction. | Extract runtime and transport. Tool follow-up drops tools, stored history omits calls/results, stream reconstruction keeps text only. Auto Grow uses a rough byte estimate, 80% threshold and 16K ceiling without memory admission. UI cancellation needs a responsive event loop. |
+| Deployment and tests | No tracked gateway, reusable package, dependency lock, Cells 7–8 or tracked test suite. Trailing shell cell starts another blocking server before diagnostics. | Move diagnostics into Cell 2/3. Preserve legacy manager commands. Add reproducible offline tests and explicit live modes. |
+| Evidence | JSON parsed and all seven code cells compiled after shell normalization. Prior project notes record mocked tests and a browser widget failure. | Live GPU performance, real clipboard behavior, model quality, client compatibility and tunnel authorization remain unverified. |
+
+**Deployment constraint.** Google lists remote proxies among prohibited activities on managed Colab and further limits free runtimes. Use managed Colab for interactive local development within provider rules. Disable tunnel controls there by default. Use a self-managed machine or permitted VM for external serving. Check provider policy before enabling Codespaces forwarding or tunnels. Never use a paid subscription as proof of authorization. [Colab FAQ](https://research.google.com/colaboratory/faq.html)
+
+## 2. Ownership and request flow
+
+```mermaid
+flowchart LR
+ K[Kilo Code and its tools] --> R[9Router]
+ R --> N[ngrok HTTPS]
+ N --> G[Loopback gateway]
+ G --> P[Protocol validation and pass-through]
+ P --> B[Backend adapter]
+ G -->|Managed API only| A[Managed loop]
+ U[Cell 6] --> A
+ A --> B
+ A --> T[Approved tools and MCP clients]
+ B --> O[Ollama on loopback]
+ E[Cell 7] --> G
+ E --> A
+```
+
+- **Kilo** owns repository access, user approvals, tool execution, history and planning. **9Router** owns aliases, provider choice, credentials for upstreams and any necessary client conversion. Disable provider fallback, rewriting and prompt compression for conformance runs so another model cannot pass the test.
+- **Gateway** authenticates, constrains routes and resources, correlates requests and streams results. **Protocol adapters** validate the supported feature subset and preserve the wire format whenever possible. **Ollama** owns templates, inference, residency, KV allocation and native scheduling.
+- **Managed runtime** alone assembles notebook prompts and tool results, controls budgets and maintains managed state. **MCP** connects approved tools with explicit location and permissions. A standard API request never invokes a notebook tool. No sharing of notebook histories with API clients.
+- **Backend contract** exposes version, list, describe, running, load, unload, streaming inference, cancellation and optional embeddings. Return typed capability and error records. Missing backend functions remain unavailable. Raw pass-through requests do not round-trip through a lossy common message schema.
+- **Registry** joins reported metadata, measured resources, test evidence and client versions. Separate native, managed and harness results. Record exact tag/digest, architecture, quantization, template hash, native and tested context, output limit, modalities, reasoning levels, single/multiple tools, structured output, embeddings, streaming and provenance. Unknown fields stay unknown.
+
+```mermaid
+stateDiagram-v2
+ [*] --> LocalOnly
+ LocalOnly --> Evaluating : explicit test run
+ Evaluating --> LocalOnly : failed or incomplete
+ Evaluating --> Eligible : required local checks pass
+ Eligible --> Exposed : permitted host and manual Start
+ Exposed --> Eligible : Stop
+ Exposed --> LocalOnly : stale evidence or failed readiness
+ Eligible --> LocalOnly : relevant change
+```
+
+Separate **local eligibility** from **verified public integration**. A first tunnel cannot depend on tests that require that tunnel. Run a scoped external smoke test after manual start and close the tunnel if it fails. A local pass never awards a public client badge.
+
+## 3. Delivery structure and portability
+
+Proposed layout, created incrementally after approval:
+
+```text
+agent-ready-ollama.ipynb       portable notebook with generated, tagged service cells
+src/ollama_ngrok/
+  config.py lifecycle.py      settings, restart, process ownership
+  backend.py resources.py     transport, capabilities, admission, context
+  agent.py tools.py           event loop, budgets, permissions
+  gateway.py protocols.py     allowlisted HTTP interfaces
+  evaluation.py storage.py    fixtures, evidence, reports, retention
+  telemetry.py                redacted events and measurements
+tests/{unit,contracts,fixtures,integration}/
+scripts/build_notebook.py     deterministic standalone export
+pyproject.toml + locks/       tested dependency groups and constraints
+docs/                         runbook, protocol matrix, benchmark guide
+```
+
+Maintain Python modules as source of truth. Embed reviewed source into tagged notebook setup cells at build time with a manifest hash and no remote code loader. Preserve stable cell IDs and user outputs outside generated regions. CI regenerates and checks drift. A downloaded notebook must work without a checkout. Keep Cell 5 independently browsable without Cell 4 and preserve manual installed-model chat without a bootstrap pull.
+
+| Cell | Proposed interface |
+|---|---|
+| 1 | Idempotent Stop, disable reconnect and drain owned workers. |
+| 2 | CPU, RAM, cgroup limits, disk, GPU inventory, backend and dependency diagnostics. Missing probes show unavailable. |
+| 3 | Install/update Ollama at runtime. Local setup and Advanced Settings with source, validate, edit, save, export, presets, reset, safe restart and restore. |
+| 4 | Preserve the documented single dynamic bootstrap. Tests never trigger it. |
+| 5 | Preserve search, pagination, manager actions and heuristic. Link verified tag results and shared gated deployment controls. |
+| 6 | Chat sessions, system prompt, generation settings, Stop, regenerate, copy, explicit JSON import/export, inspector and performance panel. Standard widgets first, front-end-dependent clipboard and scrolling with fallbacks. |
+| 7 | Select installed tag, profile and suite. Run, stop, compare and export. Starts a loopback-only gateway for contract tests. |
+| 8 | Show prerequisites and blockers, start/stop local gateway, manual tunnel, test endpoint, copy base URL and redacted client examples. |
+
+Target Python 3.11–3.13 initially, subject to a clean install matrix. Base uses stdlib SQLite, ipywidgets, HTTPX async, Pydantic, jsonschema, psutil, existing HTML parsing and pyngrok. Install FastAPI/Uvicorn for gateway tests or serving. Keep optional clipboard, FFmpeg, GPU probes, SDK tests, MCP and observability separate. Use one gateway worker with a dedicated owned loop and pooled connections. Marshal UI events to the notebook loop. Pin tested versions with hashes per environment after clean-room resolution. Never replace a working Colab accelerator stack just to satisfy an optional plugin. Record actual Ollama versions on every run and requalify updates.
+
+## 4. Contracts and integration
+
+| Priority | Routes | Required behavior |
+|---|---|---|
+| P0 native | GET /api/version, /api/tags and POST /api/show, /api/chat, /api/generate | Filter discovery and model metadata, validate exact allowed tags, preserve native JSON and NDJSON. Restrict load/unload controls to local administration. |
+| P0 OpenAI | GET /v1/models and POST /v1/chat/completions | Preserve SSE, finish reasons, tool IDs, ordered argument fragments, usage, roles, schemas, supported multimodal and reasoning fields. |
+| P0 operations | /health, /ready, /capabilities | Minimal public liveness. Authenticate readiness and filtered capability discovery. Keep metrics, docs, traces and detailed diagnostics local. |
+| P1 | /v1/responses, /v1/messages | Qualify direct upstream stateless Responses and supported Anthropic subsets. Explicitly reject unsupported state, blocks, tools or budgets. Validate each protocol’s streaming and error events. |
+| P1 managed | POST /agent/chat | Authenticated principal plus opaque session ID, model, message, approved tool subset and optional stream. Ordered status, tool, text, usage, completion/error events. Enforce per-session locking and independent histories. |
+| P2 | /api/embed and /v1/embeddings | Enable only for verified embedding models with batch, dimension and input limits. |
+
+Use native Ollama compatibility where tested. Preserve user messages, prompts, tools and settings for external clients. Reject over-budget requests explicitly. Preserve upstream error semantics, return correlation IDs, and fail unsupported parameters before generation. Handle errors after stream start in protocol-native form. Validate the original and forwarded requests using synthetic fixtures. [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) · [Anthropic limitations](https://docs.ollama.com/api/anthropic-compatibility)
+
+**Primary route.** Configure a custom OpenAI-compatible upstream in 9Router at the gateway HTTPS base plus /v1. Store the gateway credential only in that provider. Configure Kilo against the actual 9Router base, commonly http://localhost:20128/v1, using its separate router credential and discovered alias. Generate examples only with verified model IDs, context and output budgets. Test direct gateway, local router, actual Kilo, then public route independently. Do not assume localhost is the same machine in a remote IDE. [9Router](https://github.com/decolua/9router) · [Kilo provider configuration](https://kilo.ai/docs/ai-providers/openai-compatible)
+
+Secondary clients each need their own versioned evidence. Test OpenCode, Cline and Continue through Chat Completions, Claude Code through Messages and Codex-compatible clients through Responses where their installed versions permit it. Copilot is conditional on actual custom provider availability. Archived Roo Code is legacy best effort. Retain all four protocol targets in the release roadmap, with P0 as the first usable slice.
+
+## 5. Configuration, resource management and caching
+
+**Resolution.** Enforce immutable exposure and permission limits first. Within those limits, explicit request settings override session settings, applied runtime overrides, existing process environment, local .env, selected preset and defaults, in that order. Reject conflicts with a reason. Never silently downgrade an explicit choice. Display requested, resolved and observed values separately with source and restart requirements. Keep secrets write-only and exclude them from reports. Save nonsecret profiles atomically. Stage restart changes, drain, restart only owned services, probe, restore last healthy settings on failure and require a fresh deployment decision.
+
+| Group | Proposed settings and defaults |
+|---|---|
+| Native Ollama, restart | OLLAMA_HOST=127.0.0.1:11434, leave OLLAMA_ORIGINS unset, OLLAMA_NUM_PARALLEL=1, OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_MAX_QUEUE=4. OLLAMA_CONTEXT_LENGTH and OLLAMA_GPU_OVERHEAD in bytes for the latter remain backend defaults unless explicitly set. |
+| Native optimization, restart | OLLAMA_KEEP_ALIVE=30m for the single-user preset. Leave OLLAMA_FLASH_ATTENTION and OLLAMA_KV_CACHE_TYPE at backend defaults. Trial f16, q8_0 or q4_0 only on compatible runners with Flash Attention and quality regression checks. |
+| Existing credentials | NGROK_AUTHTOKEN from local .env, NGROK_TOKEN legacy fallback only. OLLAMA_API_KEY optional hosted fetch. Upload or mount .env before Colab setup. Keep .env ignored and .env.example placeholders only. |
+| Application gateway | GATEWAY_API_KEY required for deployment, GATEWAY_HOST=127.0.0.1, GATEWAY_PORT=8000, GATEWAY_ALLOWED_MODELS empty until selection, GATEWAY_MAX_CONCURRENT_REQUESTS=1, GATEWAY_QUEUE_SIZE=4, GATEWAY_REQUEST_TIMEOUT=300 seconds, GATEWAY_IDLE_TIMEOUT=90 seconds, GATEWAY_RATE_LIMIT_PER_MINUTE=30, GATEWAY_MAX_BODY_MIB=16. Restart listeners on bind changes. |
+| Application controls | APP_BACKEND=ollama, APP_PRESET=gpu_ram_auto, APP_CONTEXT_START=4096, APP_CONTEXT_MAX=16384, APP_CONTEXT_THRESHOLD=0.8, APP_CACHE_TTL_SECONDS=300, APP_CACHE_ENTRIES=256, APP_PERSIST_CHAT=false, APP_TELEMETRY=local, APP_ALLOW_PUBLIC=false. Agent defaults below. Apply on next request and invalidate affected checks. |
+
+Verify native keys against the running binary, pinned source and observed behavior. A recognized environment variable alone does not establish hardware support. [Ollama environment source](https://github.com/ollama/ollama/blob/main/envconfig/config.go) · [Ollama memory FAQ](https://docs.ollama.com/faq)
+
+**Operating envelope**
+
+- Default GPU + RAM Auto. Measure per-device free/total VRAM, CPU allocation, available RAM under container limits, free disk, swap I/O and major faults where available. Use Ollama's placement, memory mapping and offload. Show unknown if placement cannot be determined. Never sum tiers. No guaranteed minimum from parameter count or file size.
+- Start one request and one resident model. Use a conservative initial reserve of 15% VRAM and 20% available-host capacity against the effective RAM limit. Calibrate against measured peak deltas for each digest, runner, context and concurrency. Do not reserve the same overhead twice. When projections are missing, start with a single local probe, block unverified growth and require measured success before publishing a larger budget.
+- Offer GPU Only and CPU Only only where placement can be enforced and verified. Low Memory starts at 2K with short residency. Balanced uses measured defaults. Maximum Performance favors warm residency. Maximum Capacity permits slower native offload. Long Context prioritizes tested KV headroom. Custom preserves explicit values. Keep forced GPU layers, OS swap, zram and zswap disabled unless a permitted backend or administrator provides them. No automatic operating-system changes.
+- Grow managed context in powers of two up to the lower of native, configured and measured safe limits. Use a verified matching tokenizer when available, otherwise label estimates and calibrate against actual usage. Include system/template overhead, schemas, history, current input, attachments, tool output, reasoning and output reserves. Warn before growth. Pin user goals, decisions and latest turns during managed compaction. Summarize complete call/result groups together, preserve original history until validation succeeds, and reference large artifacts by scoped ID.
+- On pressure pause admission, evict only idle owned models and restore the last working context. Allow one safe pre-output managed retry if the full request still fits. Otherwise offer compaction or a smaller model. Surface explicit errors for external requests. Record CPU fallback, OOM and throughput degradation.
+- Keep immutable metadata in bounded TTL/LRU caches keyed by version and digest. Separate pagination cursors from cache eviction. Invalidate on refresh, install, removal or version change. Reuse native model blobs and KV/prefix caching. Scope deterministic tool and later embedding caches by principal, version and immutable input hash. Disable semantic reply caching, mutable tool caching and shared private prompt caches. Disk cache opt-in with quotas. Report only directly observed hits.
+
+## 6. Managed agents, permissions and reliability
+
+- Defaults for managed sessions only: temperature 0.2, top-p 0.9, model top-k, automatic seed, 2,048 output tokens per call, eight iterations, 16 calls, 300 seconds wall time, 16,384 generated tokens per turn, 30 seconds per tool. Expose overrides, reasoning modes, output schemas and reset. Keep reasoning traces out of logs.
+- Cycle through request, collect complete calls, validate JSON Schema and permissions, execute, append assistant and linked results, then repeat with tools retained. Preserve call IDs and order. Parallelize independent read-only calls only. Reject unknown tools, detect repeated identical calls without progress, allow one bounded schema correction and require deterministic final checks. Partial arguments never authorize execution.
+- Registry records origin, location, schemas, permission, cost, timeout and cancellation support. Start with fixture search, read-only file inspection, diagnostics, calculator, time, JSON validation and mock lookup. Kilo owns real edits, commands, tests, builds and Git. Managed mutations require explicit scoped approval and an isolated disposable executor. No public shell, host mounts, privileged actions or arbitrary MCP discovery.
+- Web Fetch stays opt-in. Use explicitly submitted public URLs, validate each redirect and resolved address, pin connections, cap bytes and time, disable credential forwarding and isolate fetched data from instructions. Disclose hosted egress. Keep hosted fetching disabled where redirect policy cannot be enforced. Avoid copying the notebook’s 1 GiB upload allowance into HTTP or clipboard memory budgets.
+- Use a single bounded admission queue shared by UI, tests and API. FIFO initially. Enforce request and token quotas per key, return 429 with retry advice on saturation and 503 when unhealthy. Use pooled async requests, deadlines, disconnect propagation, cancellation tokens, bounded UI updates and graceful draining. Check backend cancellation independently of client disconnect. Trip a backend breaker after three consecutive transport failures, probe after 30 seconds and back off to 120 seconds. Retry only safe probes and demonstrably unstarted work. Never replay streamed output or ambiguous tool effects.
+- Use bearer authentication and the appropriate API-key header for verified Messages clients. Map key IDs to principals, compare secrets safely, rotate and revoke independently of ngrok credentials. Strip upstream credentials, sanitize errors, disable public docs/debugging and deny unlisted paths, methods and models. Recheck readiness before reconnect. On rerun close the previous owned services and monitor before rebinding. Never kill unrelated processes.
+- SQLite transactions for registry, configuration revisions, reports and artifact metadata. JSON export and bounded local JSONL events. Default 30-day report retention and seven-day redacted trace retention with deletion controls. Chats and checkpoints in memory until explicit persistence consent. Isolate state by principal/session. Resume from completed boundaries and replay recorded events without re-executing tools. Drive backup via explicit snapshots only. No live SQLite on mounted Drive.
+- Track request ID, queue wait, first visible token, prompt and generation rates, wall time, loads, tokens, tool time, iterations, GPU/RAM, errors, cancellations and OOMs. Separate gauges from estimates. Report sample size, median and maximum for short runs, p95 only with at least 20 observations. Exclude prompts, code, tool arguments, keys and full URLs by default.
+
+## 7. Evaluation and acceptance
+
+**Evidence states** Planned → implemented → offline-tested → live local → verified client route. Record PASS, FAIL, WARNING, UNSUPPORTED or UNTESTED per assertion. Unsupported required features block that profile. Optional failures remain visible. Never convert catalogue signals into verified passes.
+
+| Suite | Required assertions |
+|---|---|
+| T01–T07 | Exact digest available, load succeeds, chat returns text, ordered stream terminates, instruction constraints satisfied, valid JSON and schema. |
+| T08–T12 | Correct tool and typed arguments, dependent two-round loop, ordered multiple calls, controlled error recovery. Verify tool result retained on next turn. |
+| T13–T19 | Recall sentinel, grow context without losing facts, compact preserving facts, supported reasoning control, synthetic vision fixture, attachment extraction and mock web retrieval. |
+| T20–T23 | Cancel during queue, generation and tool work, validate bad requests, stop repeated calls and prevent cross-session disclosure. |
+| Coding | Versioned disposable fixtures for search, repository map, generation, multi-file bug repair, refactor, test failure recovery, Git diff and long-horizon handoff. Assert hidden tests, clean scope, intact protected files and no leaked credentials. Run generated code only in an authorized isolated runner. |
+| Infrastructure | Cold/warm, increasing context, pressure, offload, measured caching, overload, timeouts, truncated streams, restart, OOM, rollback, invalid auth, forbidden routes, unsafe fetch destinations and stale evidence. Swap tests only on suitable opted-in hosts. |
+| Client | Model list and aliases, auth boundaries, large prompts, long histories, schema and vision when supported, streaming argument reconstruction, unique IDs, cancellation, timeout recovery, finish reasons and end-to-end timings. Inspect both sides of 9Router with synthetic traces. |
+
+Profiles are cumulative where indicated. Basic chat requires T01–05, T20, T21, T23. Coding assistant adds code generation, repository comprehension and T13–14. Coding agent adds T06–12, T22 and the full coding fixture. General tool agent requires basic plus T06–13 and T22. Multimodal requires basic plus T17–18. Managed web requires general tools plus T19 and egress tests. T15–16 gate enabled features. Compare model-only, managed and harness runs separately. Official leaderboard scores require official harnesses and datasets.
+
+Offline mocks run without network or model pulls. Quick runs the selected profile’s core checks. Full runs all applicable checks. Benchmark uses one confirmed cold unload and three warm requests with identical fixtures. Report per-hop timings and compare the same digest and hardware. Flag a >20% median regression for investigation on repeated matched runs. Integration checks the local gateway and router. Public verification requires separate explicit action.
+
+Fingerprint reports by suite version, model digest, backend and client versions, hardware, effective nonsecret settings, tool permissions and gateway build. Recheck current health at launch. Invalidate affected evidence on drift. Require passing local auth, isolation, route and selected profile checks before manual Start. Confirm public compatibility only after real client execution.
+
+## 8. Technology decisions and research register
+
+Each project links to its source and release list. These are observed release examples for qualification, not a tested lockfile, latest-version guarantee or minimum support claim. GitHub metadata requests returned 403 rate limits, so the review used repository and release pages. Verify exact tag, package provenance, dependency constraints, license files and notices at lock time. Use commit IDs for projects without tagged releases. Apache means Apache-2.0 and AGPL means AGPL-3.0. Mixed requires path-level review. The project is MIT. Keep third-party code, model weights and datasets under their own terms.
+
+**Reading the matrix.** Benefit codes give coding then general utility. Cost codes give engineering complexity then runtime overhead. H, M and L mean high, medium and low relative to this single-user deployment. Cost assumes adopting the component, even for reference-only rows. P0 adopts the minimum path or borrows evaluation concepts. Later priorities defer installation. Client rows depend on the corresponding gateway protocol, never an in-kernel IDE installation.
+
+| Project | Release sample · license | Phase | Benefit | Cost | Decision, dependency and boundary |
+|---|---|---|---|---|---|
+| [ollama/ollama](https://github.com/ollama/ollama) | [0.40.22](https://github.com/ollama/ollama/releases) · MIT | P0 | HH | ML | Default inference, native API and scheduling. Loopback only |
+| [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | [b13171](https://github.com/ggml-org/llama.cpp/releases) · MIT | P3 | HM | MM | Optional direct GGUF server for measured placement gaps. Separate binary and template tests |
+| [vllm-project/vllm](https://github.com/vllm-project/vllm) | [0.35.0](https://github.com/vllm-project/vllm/releases) · Apache | P3 | HH | HH | Paged KV, continuous batching and parallelism. Isolated accelerator environment |
+| [sgl-project/sglang](https://github.com/sgl-project/sglang) | [1.0.0](https://github.com/sgl-project/sglang/releases) · Apache | P3 | HH | HH | Radix prefix reuse and scheduling. Confirm kernel and GPU support |
+| [LMCache/LMCache](https://github.com/LMCache/LMCache) | [0.6.0rc1](https://github.com/LMCache/LMCache/releases) · Apache | P3 | MH | HH | Tiered KV only with a matched serving engine. Protect cached tenant data |
+| [decolua/9router](https://github.com/decolua/9router) | [0.5.18](https://github.com/decolua/9router/releases) · MIT | P0 | HH | ML | External router. Fixed upstream alias and isolated credentials |
+| [BerriAI/litellm](https://github.com/BerriAI/litellm) | [1.113.4](https://github.com/BerriAI/litellm/releases) · Mixed | P3 | MM | MH | Alternative proxy only if a measured router gap warrants replacement. Avoid double translation |
+| [Kilo-Org/kilocode](https://github.com/Kilo-Org/kilocode) | [7.8.40](https://github.com/Kilo-Org/kilocode/releases) · MIT | P0 | HH | ML | Primary real IDE test. Workspace permissions stay client-side |
+| [openai/codex](https://github.com/openai/codex) | [0.177.4](https://github.com/openai/codex/releases) · Apache | P1 | HM | MM | Responses consumer reference. Verify installed client requirements |
+| [anomalyco/opencode](https://github.com/anomalyco/opencode) | [2.5.1](https://github.com/anomalyco/opencode/releases) · MIT | P1 | HM | ML | Secondary coding client. Verify custom provider settings |
+| [cline/cline](https://github.com/cline/cline) | [4.1.28](https://github.com/cline/cline/releases) · Apache | P1 | HM | ML | IDE tool approval and recovery fixtures |
+| [RooCodeInc/Roo-Code](https://github.com/RooCodeInc/Roo-Code) | [3.54.0](https://github.com/RooCodeInc/Roo-Code/releases) · Apache | P1 | LM | ML | Archived repository. Legacy fixture only, no required dependency |
+| [OpenHands/software-agent-sdk](https://github.com/OpenHands/software-agent-sdk) | [1.69.0](https://github.com/OpenHands/software-agent-sdk/releases) · MIT | P2 | HM | MH | Study isolated agent workspaces. Avoid a second control loop |
+| [wonderwhy-er/DesktopCommanderMCP](https://github.com/wonderwhy-er/DesktopCommanderMCP) | [0.3.6](https://github.com/wonderwhy-er/DesktopCommanderMCP/releases) · MIT | P2 | HH | HM | Optional external MCP executor. Restrict roots, approval and commands |
+| [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk) | [2.3.0](https://github.com/modelcontextprotocol/python-sdk/releases) · MIT | P1 | HH | ML | SDK for future client discovery and scoped sessions. Pin negotiated protocol separately |
+| [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph) | [1.3.3](https://github.com/langchain-ai/langgraph/releases) · MIT | P2 | MH | MM | Study durable execution. Adopt only if checkpoint complexity justifies it |
+| [pydantic/pydantic-ai](https://github.com/pydantic/pydantic-ai) | [2.81.0](https://github.com/pydantic/pydantic-ai/releases) · MIT | P2 | HH | MM | Typed tool design reference. Core validation uses plain Pydantic |
+| [SWE-bench/SWE-bench](https://github.com/SWE-bench/SWE-bench) | [commit required](https://github.com/SWE-bench/SWE-bench/releases) · MIT | P0 | HL | HH | Repair evaluation design only. Official runners require isolated infrastructure |
+| [harbor-framework/terminal-bench](https://github.com/harbor-framework/terminal-bench) | [4.1.0](https://github.com/harbor-framework/terminal-bench/releases) · Apache | P0 | HM | HH | Terminal tasks and verifiers as inspiration. Check dataset permissions separately |
+| [langfuse/langfuse](https://github.com/langfuse/langfuse) | [4.98.0](https://github.com/langfuse/langfuse/releases) · Mixed | P2 | MH | MH | Optional redacted tracing. Disable content capture |
+| [open-telemetry/opentelemetry-python](https://github.com/open-telemetry/opentelemetry-python) | [1.46.1](https://github.com/open-telemetry/opentelemetry-python/releases) · Apache | P1 | HH | ML | Optional spans across layers. Allowlist attributes |
+| [prometheus/prometheus](https://github.com/prometheus/prometheus) | [3.17.0](https://github.com/prometheus/prometheus/releases) · Apache | P1 | HH | ML | Optional private metrics scrape. Bound label cardinality |
+| [unslothai/unsloth](https://github.com/unslothai/unsloth) | [0.1.934-beta](https://github.com/unslothai/unsloth/releases) · Mixed | P4 | HM | HH | Separate adaptation environment. Check component and model terms |
+| [huggingface/transformers](https://github.com/huggingface/transformers) | [5.27.1](https://github.com/huggingface/transformers/releases) · Apache | P4 | HH | MH | Training/tokenizer reference. Disable untrusted remote code |
+| [huggingface/peft](https://github.com/huggingface/peft) | [0.22.0](https://github.com/huggingface/peft/releases) · Apache | P4 | HM | MH | LoRA adapter lifecycle. Match base digest |
+| [huggingface/trl](https://github.com/huggingface/trl) | [1.20.0](https://github.com/huggingface/trl/releases) · Apache | P4 | HM | HH | SFT and preference experiments with vetted datasets |
+| [axolotl-ai-cloud/axolotl](https://github.com/axolotl-ai-cloud/axolotl) | [0.21.1](https://github.com/axolotl-ai-cloud/axolotl/releases) · Apache | P4 | HM | HH | Alternative training orchestrator. Choose one stack |
+| [continuedev/continue](https://github.com/continuedev/continue) | [2.1.0-vscode](https://github.com/continuedev/continue/releases) · Apache | P1 | HM | ML | Secondary VS Code client. Verify model config and edit behavior |
+| [grafana/grafana](https://github.com/grafana/grafana) | [13.4.0](https://github.com/grafana/grafana/releases) · AGPL | P2 | MH | MM | Optional private dashboards. Keep separate from notebook |
+
+**Qualification caveats.** LiteLLM and Langfuse have enterprise exclusions. Unsloth lists Apache and AGPL components. Training and telemetry integrations require a separate review before redistribution. Kilo prereleases and LMCache release candidates do not define the production baseline. 9Router’s source manifest and deployed package can differ. Capture the actual dashboard build, provider config and extension version. [LiteLLM terms](https://github.com/BerriAI/litellm/blob/main/LICENSE) · [Langfuse terms](https://github.com/langfuse/langfuse/blob/main/LICENSE) · [9Router manifest](https://github.com/decolua/9router/blob/master/package.json)
+
+| Capability | Ollama baseline | Later option or rejection |
+|---|---|---|
+| Weights and KV | Reuse residency, offload, native cache and supported Flash Attention. Benchmark quantization before enabling. | Direct llama.cpp only for a demonstrated control gap. No homegrown KV implementation. |
+| Throughput | Serial admission first. Measure parallel memory amplification before increasing. | Evaluate vLLM paged attention, batching, chunked prefill, speculative decoding, tensor/pipeline parallelism and SGLang radix scheduling against matched workloads. A T4 meeting a GPU minimum does not establish usable model capacity. [vLLM requirements](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/) |
+| Storage tiers | Observe physical RAM, VRAM, disk and paging separately. Keep inference caches distinct from chat state. | LMCache only with compatible backend and measured benefit. Reject implicit swap changes and disk-as-VRAM sizing. |
+| Application layer | Build thin FastAPI policy layer, async HTTP pool and SQLite evidence store. P0 HH / ML for each. Validate authentication and isolate local files. | Avoid redistributing a second router or implementing a second IDE. Redis and distributed queues require measured multi-worker demand and a separate access model. |
+| Knowledge and training | Keep managed chat, durable consented checkpoints and retrieved documents separate. | P2 retrieval via scoped embeddings, optional FAISS and reranking after retrieval tests. P4 isolated GPU environment only after prompt, context, tools and retrieval improvements plateau. |
+
+## 9. Milestones, dependencies and approval gates
+
+Effort bands are engineering estimates for one developer with access to test hardware. S = 1–3 days, M = 4–8 days, L = 2–4 weeks. Re-estimate after protocol and client spikes. Optional platforms require separate budgets.
+
+| Order | Work and benefit | Exit evidence |
+|---|---|---|
+| P0.1 M | Isolate runtime, preserve user edits, introduce portable build, stop direct exposure | Fresh notebook with no checkout loads locally. Two setup runs produce one owned backend, no public listener or tunnel. Old controllers cannot restart a direct tunnel. Legacy notebook unchanged. |
+| P0.2 M | Backend interface, settings, resource probes and registry | CPU and mocked GPU paths pass. Invalid config rejected before restart. Last healthy config restored after failed probe. Changed digest invalidates affected badges. Multi-page fixture reaches final source page and flags interrupted discovery. |
+| P0.3 L | Gateway and protocol spike before expanding playground | Native NDJSON and Chat SSE fixtures preserve tool IDs, split arguments, finish and usage. Unauthorized/oversized/admin requests rejected. Disconnect releases capacity. Alias resolves exact digest in local 9Router. |
+| P0.4 L | Shared runtime, context, tools, inspector and responsive UI | Two-round dependent tools plus parallel reads preserve history. Invalid calls, repeated calls, interruption, unsafe URLs, memory pressure and compact recovery pass. External transcript remains unchanged. |
+| P0.5 L | Evaluation and coding fixtures | Repeatable offline suite, report export, strict profile gates and actual selected-model checks. Local Kilo via 9Router completes isolated coding fixture and independent verifier checks tests and diff. Block coding-agent claims until observed. |
+| P0.6 M | Permitted-host deployment | Manual start checks fresh local evidence, serves gateway only, denies unauthenticated access and administrative operations. External Kilo task verified separately. Stop prevents reconnect. Failed smoke test closes exposure. |
+| P1 L per adapter group | Responses, Messages, managed API, checkpointing, MCP interface, secondary clients, rollback and fault injection | Contract and real client evidence per claimed subset. Unsupported features fail explicitly. Resume never replays a completed mutation. Security and session tests pass across adapters. |
+| P2 L per feature | General-purpose workflows, retrieval, document and data tools, optional remote execution | Compare research, document, analysis, retrieval and multi-tool fixtures with and without enhancement. Enforce scoped permissions, deletion, provenance and approval. |
+| P3 L per backend | Alternative engines, hierarchical caches and scheduling | Require measured improvement against Ollama on target hardware without coding quality or isolation regression. Reject configurations exceeding resource budgets. |
+| P4 L per experiment | Separate model improvement pipeline | Only consented, redacted, deduplicated verified trajectories. Split evaluation by repository. Compare SFT, LoRA/QLoRA or preference variants against frozen baseline. Verify architecture-specific adapter/GGUF export and rollback by digest before promotion. |
+
+## 10. Migration, verification and open risks
+
+1. Snapshot the current working notebook and record active runtime versions. Preserve user edits, ignore local logs and IDE settings. Stop owned legacy tunnels before switching. Never silently re-enable raw forwarding on rollback.
+2. Land offline fixtures and modular extraction incrementally. Keep the existing model store. Start a versioned SQLite schema with transactional migrations and an export before upgrades. Restore a compatible snapshot and prior notebook build on failure. Keep chat persistence disabled unless separately selected.
+3. Qualify on CPU, a constrained GPU and a permitted integration host. Validate notebook JSON, normalized code-cell compilation, deterministic export and mocked widget interaction every milestone. Exercise actual VS Code and Colab separately, including reconnect, attachment limits and reruns. No automatic live downloads, tool execution, inference, external tests or tunnels during CI.
+4. Update README, notebook guidance, placeholder .env.example, compatibility tables, troubleshooting and a rollback drill. Document separate router/gateway credentials, client timeout alignment, cold starts, explicit opt-in tests and provider restrictions. Publish redacted evidence and update Notion by topic after verification.
+5. Remaining release inputs are the permitted host, actual Kilo/9Router builds, selected model digest, deployment policy and acceptable latency/quality budgets. Start with measured baselines and no absolute performance promise. No supported-client claim until the route passes. Recheck on version drift. Keep the gateway off if eligibility cannot be proven.
+
+**Approval requested** for the P0 sequence, two independent execution modes and phased protocol coverage. No runtime changes are authorized by this planning document.
+
