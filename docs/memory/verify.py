@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 
 SHA = "https://github.com/DZT711/Ollama-Ngrok/commit/a6486b6722542ef5c6b7b5a37cec93ced0610da8".rsplit("/", 1)[1]
+CHECKPOINT = 16
+LOCAL_SHA = "local git:96a000904a1dc1f3579ea7501174d45b24eb225e".split(":")[1]
 PILOT_RULES = {1, 4, 5, 12}
 CASES = [
     ("ngrok public forwarding", {5}),
@@ -42,12 +44,13 @@ def applicability(r):
         "P0.1 local runtime", "Inventory discrepancy troubleshooting only",
     }:
         return "unknown"
+    expected = LOCAL_SHA if r["Topic Key"] == "state.p01" else SHA
     if (r["Milestone"] not in {"P0.1", "Cross-cutting"}
             or r.get("Branch") not in {None, "", "implementation/p0.1-runtime"}
-            or r.get("Git SHA") not in {None, "", SHA}):
+            or r.get("Git SHA") not in {None, "", expected}):
         return "outside"
     if r["Applicability"] == "P0.1 local runtime" and r["Evidence"] == "VERIFIED":
-        if r.get("Git SHA") != SHA or not r.get("Branch"):
+        if r.get("Git SHA") != expected or not r.get("Branch"):
             return "unknown"
     return "matched"
 
@@ -70,9 +73,9 @@ def retrieve(rows, query, budget=5, modules=None, depth=2, cap=8, chars=6000):
     valid = {i: r for i, r in rows.items() if eligible(r) and r["url"] not in retired}
     keys = [r["Topic Key"] for r in valid.values()]
     if (len(keys) != len(set(keys)) or not PILOT_RULES <= required
-            or not (required | {2}) <= valid.keys()):
+            or not (required | {CHECKPOINT}) <= valid.keys()):
         raise ValueError("ambiguous topic or missing mandatory authority")
-    selected = required | {2}
+    selected = required | {CHECKPOINT}
     words = set(query.lower().split())
     scores = {}
     for i, r in valid.items():
@@ -129,6 +132,12 @@ def main(data):
     assert len(rows) == len(data["results"])
     assert len({r["url"] for r in rows.values()}) == len(rows)
     assert len({(r["Topic Key"], r["Revision"]) for r in rows.values()}) == len(rows)
+    state = rows[CHECKPOINT]
+    assert state["Topic Key"] == rows[2]["Topic Key"] == "state.p01"
+    assert state["Revision"] == 2 and state["Git SHA"] == LOCAL_SHA
+    assert rows[2]["Lifecycle"] == "Superseded"
+    assert rows[2]["url"] in json.loads(state["Supersedes"])
+    assert 2 not in retrieve(rows, "checkpoint")[0]
     assert rows[10]["Lifecycle"] == "Superseded"
     assert rows[10]["url"] in json.loads(rows[15]["Supersedes"])
     assert rows[15]["Topic Key"] == rows[10]["Topic Key"] == "verification.limits"
@@ -147,12 +156,12 @@ def main(data):
     scopes = [{"Server"}, {"Platform"}, {"Evaluation"}, {"Lifecycle"},
               {"Lifecycle", "Playground"}, {"Memory", "Platform"}]
     initial = [retrieve(rows, query) for query, _ in CASES]
-    print("Without module filter", sum(len(ids - PILOT_RULES - {2}) for ids, _ in initial),
+    print("Without module filter", sum(len(ids - PILOT_RULES - {CHECKPOINT}) for ids, _ in initial),
           "support occurrences, mean chars", sum(n for _, n in initial) / len(initial))
     for (query, needed), modules in zip(CASES, scopes):
         ids, size = retrieve(rows, query, modules=modules)
         assert needed <= ids and not ids & {3, 11, 13}
-        optional = ids - PILOT_RULES - {2}
+        optional = ids - PILOT_RULES - {CHECKPOINT}
         supporting += len(optional)
         relevant += len(optional & needed)
         counts.append(size)
@@ -165,7 +174,7 @@ def main(data):
         assert 7 not in retrieve(changed, "inventory")[0]
     blocked({**rows, 999: rows[5]})
     blocked({**rows, 4: {**rows[4], "Applicability": ""}})
-    blocked({**rows, 2: {**rows[2], "Git SHA": ""}})
+    blocked({**rows, CHECKPOINT: {**rows[CHECKPOINT], "Git SHA": ""}})
     assert 7 not in retrieve({**rows, 7: {**rows[7], "Applicability": "unknown"}}, "inventory")[0]
     # A new mandatory rule on a later page must survive budget zero.
     extra = {**rows[4], "Topic Key": "synthetic.rule", "Memory ID": "900", "url": "fixture:900"}
@@ -187,7 +196,7 @@ def main(data):
     blocked(rows, cap=0)
     cyclic = {**rows, 9: {**rows[9], 'Dependencies': json.dumps([rows[15]['url']])}}
     assert {9, 15} <= retrieve(cyclic, "GPU", budget=1)[0]
-    assert not retrieve(rows, "inventory", budget=0)[0] - PILOT_RULES - {2}
+    assert not retrieve(rows, "inventory", budget=0)[0] - PILOT_RULES - {CHECKPOINT}
     for row in rows.values():
         assert sync_action(list(rows.values()), row, None) == "confirmed"
     old = rows[6]
