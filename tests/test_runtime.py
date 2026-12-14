@@ -186,6 +186,7 @@ os._exit(0)
                  if c['cell_type'] == 'code']
         # Exercise the actual server shell with a disposable port and fake binary.
         code = cells[0] + f"""
+os.environ["OLLAMA_MODELS"] = {self.args["store"]!r}
 _runtime = Runtime(**{self.args!r})
 {cells[1]}
 before = state

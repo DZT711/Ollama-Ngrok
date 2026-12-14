@@ -1,10 +1,12 @@
 # Ollama-Ngrok | Coding-agent platform implementation plan
 
-**Roadmap approved · Three-layer amendment pending · 14 December 2026**
+**Roadmap approved · Three-layer amendment approved · 14 December 2026**
 
 Audit baseline a1ca921 on main. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
 
 ## 1. Audit and decision
+
+**P0.1 review.** See [verification evidence](p0.1-verification.md). The audit below describes the pre-migration baseline. Local ownership, independent notebooks, deterministic generation and CI are now implemented. Raw ngrok startup is disabled. Later milestones remain planned.
 
 | Area | Observed in the working tree | Required change |
 |---|---|---|
@@ -345,4 +347,4 @@ Rollback restores reviewed sources and exports with exposure disabled. Never exe
 
 6. Before P1 qualification choose the first installed embedding digest and profile, Kilo index backend, export policy, routing build and hardware-specific benchmark budgets. Determine whether installed clients preserve asymmetric roles and support reliable rebuilds. Defer extra providers or a separate CPU worker until justified.
 
-**Approval requested for the architecture amendment only.** Keep approved P0–P4 priorities. Authorize §9.1 on an isolated branch, including lifecycle-only safety edits to the legacy manager. Stop after verified P0.1 for review. No implementation begins before approval of this amendment.
+**Review gate.** Architecture and §9.1 approved on 14 December 2026. Stop for review before P0.2. Preserve the remaining roadmap and require separate approval for live external integration.

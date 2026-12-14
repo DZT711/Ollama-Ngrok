@@ -1,88 +1,58 @@
-# 🚀 Ollama Colab Manager & Hosting
+# Ollama Model Playground and Agent Server
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/DZT711/OllamaHostingOnCloudUsingNgrok/blob/main/ollamaNgrokDemo.ipynb)
+P0.1 provides a **local-only Linux runtime**. Neither notebook opens a tunnel. The authenticated gateway and 9Router + Kilo Code qualification are later milestones in the [roadmap](docs/implementation-plan.md).
 
-This project provides a powerful, interactive way to run and host **Ollama** on Google Colab using **Ngrok** for external access. It includes a custom-built Model Manager to easily browse, pull, and delete models from multiple providers.
+## Choose one owner
 
-For an automated setup that updates Ollama, pulls the newest versioned Llama model, and filters the official catalogue for likely agent-ready models, use `agent-ready-ollama.ipynb`.
+| Entry point | Use |
+|---|---|
+| [Model Playground](agent-ready-ollama.ipynb) | Run Cell 3 for local setup, then 5 for discovery or 6 for interactive chat. Cell 4 explicitly downloads one dynamically selected bootstrap model. Skip it to preserve the current inventory. Cell 1 stops the owner. |
+| [Agent Server](agent-server.ipynb) | Run setup, start and status in order. Plain Python, no widgets or Playground dependency. The final cell shuts down, so avoid Run All for a persistent session. |
+| [Legacy manager](ollamaNgrokDemo.ipynb) | Run setup, dependencies and one manager variant. The initial automatic model pull has been removed. Pick models explicitly. Compatibility scores are heuristics. |
 
----
+Use Linux with /proc, local file locking, Python and a trusted single-user environment. Close old tunnels and stop prior owners in their original environment before switching. Never expose the Ollama port via IDE forwarding, a reverse proxy or a tunnel. Loopback is accessible to other local processes. This phase provides no API authentication.
 
-## 🌟 Features
+Copy .env.example to ignored .env if needed. In Colab upload or mount .env before running setup. Use a fresh kernel to reload settings. The current environment takes precedence. Keep OLLAMA_MODELS pointed at the original directory. The fallback is ~/.ollama/models for the current user. A different runtime or service account may see an empty inventory. Check the original path before pulling. No migration occurs. No ngrok credential is needed. NGROK_AUTHTOKEN and the legacy NGROK_TOKEN remain reserved for future deployment.
 
-- **One-Click Setup:** Automatically installs Ollama and configures the environment for Google Colab.
-- **Ngrok Integration:** Publicly host your Ollama server so you can access it from your local machine or other applications.
-- **Interactive Model Manager:** A user-friendly UI inside the notebook to manage your models.
-- **Multi-Provider Support:** Fetch models from:
-  - **Ollama Library** (Official)
-  - **Hugging Face** (GGUF Models)
-  - **LM Studio** (Community Publishers)
-- **GPU Optimized:** Designed to leverage Google Colab's T4, L4, or A100 GPUs for fast inference.
+Setup reuses an installed binary. If missing, explicit owner startup downloads the [official Linux archive](https://docs.ollama.com/linux) to user storage under ~/.local/share/ollama-ngrok. It needs curl, tar and zstd and does not register a system service. For an explicit update after shutdown, call `install_ollama(update=True)` in a setup kernel, then restart the kernel. The official download is a moving release. Verify installed versions before deployment. Playground may install UI packages and formatting tools. Web Fetch sends queries to the selected providers only when enabled.
 
----
+## Ownership and recovery
 
-## 📊 Statistics & Model Capacity
+To inspect a running owner on the same host, user and store, set MODE to inspect in a separate Server kernel. Attach verifies the owner record, process identities, listener and version. It grants status only through the core. Stop detaches an inspector. For handoff, stop the original owner, detach the inspector, then run owner mode. A competing port or store blocks startup. Use separate kernels for separate notebooks.
 
-The **Advanced Model Manager** provides access to a massive library of AI models. Here is the current capacity:
+If Stop is interrupted, retry it in the owner. After a kernel crash a surviving child may retain locks. Inspect the original host, private runtime record under /tmp/ollama-ngrok-UID, executable, start time, model directory and listening process. Ask the host administrator to retire any verified orphan. Never remove live locks or signal a process by name. A stale record alone does not prevent fresh startup after the locks and port are free. Old kernel code and tunnels outside this runtime must be retired separately.
 
-| Provider | Approx. Models | Download Support | Compatibility |
-| :--- | :--- | :--- | :--- |
-| **🦙 Ollama Library** | **230+** | 100% | Native / Guaranteed |
-| **🧠 LM Studio Publishers** | **2,100+** | Varies | GGUF Verified |
-| **🤗 Hugging Face** | **1,000+** | Varies | GGUF / Experimental |
-| **TOTAL** | **3,300+** | **Discovery list** | |
+## Headless use
 
-*Note: While thousands of models are discoverable, automated download support varies for community-provided models (Hugging Face & LM Studio). The "Compatibility Score" in the manager helps you identify models most likely to run smoothly on your setup.*
+From the checkout with PYTHONPATH=src and Ollama installed, the shared API needs only the standard library.
 
----
+~~~python
+from ollama_ngrok.config import load_settings
+from ollama_ngrok.lifecycle import Runtime
 
-## 📋 Prerequisites
+load_settings()
+runtime = Runtime()
+try:
+    runtime.start()
+    print(runtime.status())
+    # Perform local work within this owner's lifetime.
+finally:
+    runtime.stop()
+~~~
 
-1.  **Google Account:** To use Google Colab.
-2.  **Ngrok Account:** Sign up at [ngrok.com](https://ngrok.com/) to get your free Authtoken.
+## Verification and export
 
----
+Edit shared logic in src/ollama_ngrok. Notebook shell edits outside the generated region survive rebuilds. Keep private outputs outside distributed notebooks. Validate on Linux with the test dependencies installed.
 
-## 💻 Platform Compatibility
+~~~sh
+python -m pip install -r tests/requirements.txt
+python scripts/build_notebook.py
+python scripts/build_notebook.py --check
+PYTHONPATH=src python -m unittest discover -s tests -v
+python scripts/scan.py
+~~~
 
-While this project is **highly recommended to run on Google Colab with GPU**, it is also compatible with:
-- **Other Jupyter Notebooks**
-- **Virtual Machines (VMs)**
-- **Local Linux Environments**
-
-*Note: Ensure you have a GPU and Python 3.8+ installed if running outside of Colab.*
-
----
-
-## 🚀 Step-by-Step Guide
-
-### Step 0: Enable GPU in Colab
-For the best performance, you **must** use a GPU.
-1.  Open the notebook in Google Colab.
-2.  Go to **Runtime** > **Change runtime type**.
-3.  Under **Hardware accelerator**, select **T4 GPU** (or better).
-4.  Click **Save**.
-
-### Step 1: System Setup
-Locate the cell labeled **"Step 1: System Setup & Ollama Installation"**.
-- Copy `.env.example` to `.env`, then set `NGROK_AUTHTOKEN` to your token from the [Ngrok Dashboard](https://dashboard.ngrok.com/get-started/your-authtoken). The `.env` file is ignored by Git so the secret stays out of the notebook and repository.
-- In Google Colab, upload the `.env` file to the runtime (or mount the folder containing it) before running the setup cell.
-- Run the cell. This will install Ollama, start the server, and provide you with a **Public Ngrok URL**.
-
-### Step 2: Install Python Dependencies
-Locate the cell labeled **"Step 2: Install Python Dependencies"**.
-- Run this cell to install the necessary libraries for the Model Manager UI.
-
-### Step 3: Choose Your Model Manager
-You should only run **one** of the following manager cells depending on your needs:
-
-| Version | Cell Number | Description |
-| :--- | :--- | :--- |
-| **Advanced (Largest)** | **Step 3** | **Recommended.** Fetches from Ollama, Hugging Face, and LM Studio. Offers the widest variety of models. |
-| **Enhanced** | **Step 4** | Focuses on Ollama and Hugging Face GGUF models. |
-| **Safe (Stable)** | **Step 5** | **Most Stable.** Only fetches models from the official Ollama library. Guarantees 100% compatibility. |
-
----
+The suite uses loopback stubs and mocks. CI installs test dependencies before these offline checks. Run `python scripts/scan.py --history` separately for historical review. It reports categories only and returns nonzero for findings including historical widget identifiers. See [P0.1 evidence](docs/p0.1-verification.md).
 
 ## 🛠️ How to Use the Manager
 
@@ -93,34 +63,5 @@ Once you run your chosen Manager cell, an interactive UI will appear with the fo
 - **`info 1`:** Shows detailed information about model ID 1.
 - **`page 5`:** Jumps to page 5 of the model list.
 - **`refresh`:** Reloads the model lists from all providers.
-- **`0`:** Starts the Ngrok tunnel (if not already running).
-- **`stop ngrok` / `stop server`:** Controls for the background processes.
-
----
-
-## 🧠 Understanding Model Providers
-
-### 1. Ollama Library (Official) - *The "Safe" Choice*
-- **Pros:** Extremely stable, guaranteed to work, optimized for Ollama.
-- **Cons:** Limited selection compared to the broader community.
-
-### 2. Hugging Face (GGUF) - *The "Vast" Choice*
-- **Pros:** Access to thousands of community-uploaded models, latest research, and specialized fine-tunes.
-- **Cons:** "Unsafe" - Some models might have complex configurations or may not be fully compatible with the automated download script.
-
-### 3. LM Studio Publishers
-- **Pros:** High-quality quants from reliable community members like `bartowski` or `TheBloke`.
-- **Cons:** Similar to Hugging Face, compatibility can vary.
-
----
-
-## ⚠️ Important Notes
-
-- **One Version Only:** Do not run Step 3, 4, and 5 simultaneously. Pick the one that fits your needs.
-- **Stay Active:** Google Colab will disconnect if the browser tab is closed or if there is no activity for a long time.
-- **Disk Space:** Large models (70B+) can quickly fill up Colab's temporary storage. Monitor your disk usage!
-
----
-
-## 🤝 Contributing
-Feel free to fork this project and submit pull requests for any improvements or bug fixes!
+- **`0` / `stop ngrok`** explain why forwarding is disabled.
+- **`stop server`** stops the owned local service.
