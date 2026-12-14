@@ -1,7 +1,8 @@
 # Ollama-Ngrok | Coding-agent platform implementation plan
 
-**Review draft · 13 December 2026 · approval pending**  
-Refinement against checkout `1992c83` on 13 December 2026. This document proposes changes only. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
+**Roadmap approved · Three-layer amendment pending · 14 December 2026**
+
+Audit baseline a1ca921 on main. The immediate release test is a real Kilo Code task through 9Router that finds a bug, edits two files in an isolated repository, runs tests, corrects an error and produces a verified diff. Prioritize that path over adding more engines or rebuilding a coding harness.
 
 ## 1. Audit and decision
 
@@ -12,6 +13,10 @@ Refinement against checkout `1992c83` on 13 December 2026. This document propose
 | Cell 6 | 1,349 source lines in one cell, nested synchronous functions, per-tag history, warm-up, streaming text, reasoning, hybrid Web Fetch, optional clipboard bridge, attachments up to 1 GiB, context ring, manual compaction. | Extract runtime and transport. Tool follow-up drops tools, stored history omits calls/results, stream reconstruction keeps text only. Auto Grow uses a rough byte estimate, 80% threshold and 16K ceiling without memory admission. UI cancellation needs a responsive event loop. |
 | Deployment and tests | No tracked gateway, reusable package, dependency lock, Cells 7–8 or tracked test suite. The current file ends at Cell 6. Earlier ad hoc pull and list cells were diagnostics. | Move diagnostics into Cell 2/3. Preserve legacy manager commands. Add reproducible offline tests and explicit live modes. |
 | Evidence | JSON inspected, six code cells. Earlier saved pull/list output disagreed with live local and tunneled inventories. Prior project notes record mocked tests and a browser widget failure. | Live GPU performance, real clipboard behavior, model quality, client compatibility and tunnel authorization remain unverified. |
+
+**Baseline audit.** Only .env is ignored. The tracked ollama.log has local changes. Both notebooks contain wildcard binding and process-name termination. The legacy manager repeats startup logic across command variants. Preserve its commands and constrain edits to unsafe lifecycle paths. Updating files cannot retire previously downloaded copies or active kernels.
+
+Both notebooks parsed and all 15 Python cells compiled after IPython transformation without execution. The playground has 11 saved output records and the legacy manager has 7. A preliminary pattern scan across 20 locally reachable commits and 36 unique file blobs found historical tunnel URLs in saved outputs and IP addresses in logs. No confirmed credential was identified by this limited check. Metadata, attachments, widget state and external copies need further review.
 
 **Deployment constraint.** Google lists remote proxies among prohibited activities on managed Colab and further limits free runtimes. Use managed Colab for interactive local development within provider rules. Disable tunnel controls there by default. Use a self-managed machine or permitted VM for external serving. Check provider policy before enabling Codespaces forwarding or tunnels. Never use a paid subscription as proof of authorization. [Colab FAQ](https://research.google.com/colaboratory/faq.html)
 
@@ -30,9 +35,21 @@ Read top to bottom when work or resources conflict. Priority ranks product outco
 | 7 | Advanced backends and distributed systems | Experimental engine integrations only. Exclude generic VRAM compression and duplicate serving stacks. | P3 |
 | 8 | Fine-tuning and continuous model improvement | Retain separate, consented evaluation pipeline. | P4 |
 
-**Runtime identity gate.** In Cells 3, 7 and 8 compare a fresh gateway instance ID, configured origin, backend version and selected tag/digest from the active kernel and intended gateway. Verify the serving inventory locally before manual Start. Check the authenticated public route after Start and on reconnect. An empty list, stale instance or digest mismatch blocks readiness and closes any owned exposure. Show the failing hop and refresh instructions. Saved notebook outputs cannot establish live state. Never trigger a pull as recovery.
+**Runtime identity gate.** P0.1 records local runtime identity even with an empty store. Once the gateway exists, Server setup, evaluation and deployment compare a fresh gateway instance ID, origin, backend version and selected tag/digest against the active owner. Playground results alone cannot authorize deployment. Verify the serving inventory locally before manual Start. Check the authenticated public route after Start and on reconnect. An empty list, stale instance or digest mismatch blocks readiness and closes any owned exposure. Show the failing hop and refresh instructions. Saved notebook outputs cannot establish live state. Never trigger a pull as recovery.
 
 ## 2. Ownership and request flow
+
+```mermaid
+flowchart TB
+ P[Model Playground] -->|Local experiments| C[Shared Python core]
+ S[Agent Server notebook] --> H[Headless serving entry point]
+ F[Future CLI or container] -.-> H
+ H --> C
+ C --> L[Single runtime owner]
+ L --> O[Loopback Ollama and existing model store]
+```
+
+Both notebooks run independently. The request paths below span later milestones. P0.1 creates the local runtime boundary only.
 
 ```mermaid
 flowchart LR
@@ -47,11 +64,11 @@ flowchart LR
  G --> P[Protocol validation and pass-through]
  P --> B[Backend adapter]
  G -->|Managed API only| A[Managed loop]
- U[Cell 6] --> A
+ U[Playground Cell 6] --> A
  A --> B
  A --> T[Approved tools and MCP clients]
  B --> O[Ollama on loopback]
- E[Cell 7] --> G
+ E[Server evaluation] --> G
  E --> A
 ```
 
@@ -67,7 +84,7 @@ stateDiagram-v2
  LocalOnly --> Evaluating : explicit test run
  Evaluating --> LocalOnly : failed or incomplete
  Evaluating --> Eligible : required local checks pass
- Eligible --> Exposed : permitted host and manual Start
+ Eligible --> Exposed : server only, permitted host and manual Start
  Exposed --> Eligible : Stop
  Exposed --> LocalOnly : stale evidence or failed readiness
  Eligible --> LocalOnly : relevant change
@@ -77,37 +94,32 @@ Separate **local eligibility** from **verified public integration**. A first tun
 
 ## 3. Delivery structure and portability
 
-Proposed layout, created incrementally after approval:
+### Three layers and delivery sequence
 
-```text
-agent-ready-ollama.ipynb       portable notebook with generated, tagged service cells
-src/ollama_ngrok/
-  config.py lifecycle.py      settings, restart, process ownership
-  backend.py resources.py     transport, capabilities, admission, context
-  agent.py tools.py           event loop, budgets, permissions
-  gateway.py protocols.py     allowlisted HTTP interfaces
-  evaluation.py storage.py    fixtures, evidence, reports, retention
-  telemetry.py                redacted events and measurements
-tests/{unit,contracts,fixtures,integration}/
-scripts/build_notebook.py     deterministic standalone export
-pyproject.toml + locks/       tested dependency groups and constraints
-docs/                         runbook, protocol matrix, benchmark guide
-```
+| Layer | P0.1 scope | Later responsibilities |
+|---|---|---|
+| Model Playground · agent-ready-ollama.ipynb | Preserve cell IDs and UI. Cell 1 detaches or stops owned work, 2 diagnoses hardware, 3 starts or attaches locally. Cell 4 remains the optional single bootstrap. Cell 5 retains discovery, pagination, download and confirmed removal. Cell 6 retains chat, attachments, vision, reasoning, generation and Web Fetch. | Local capability and quality experiments, Stop, regenerate, copy, system settings, session import/export, inspector and evaluation. Link to Server without deployment controls. Separate benchmarks only if evaluation outgrows the interface. |
+| Agent Endpoint · agent-server.ipynb | Independent plain Python setup, inspect, start, attach, status and stop for local Ollama. No widgets, playground globals, model pulls, gateway or tunnel required. | Configure gateway, protocols, auth, scheduling, caching, memory, embeddings, telemetry and deployment through core APIs. Server evaluation and deployment take the former Cells 7 and 8 roles. Qualify 9Router + Kilo first. |
+| Shared Python Core · src/ollama_ngrok/ | Extract validated configuration and lifecycle first. Keep display code at the edges. | Share transport, model operations, budgets, evaluation and telemetry. CLI and Docker can invoke the same functions without executing notebooks. |
 
-Maintain Python modules as source of truth. Embed reviewed source into tagged notebook setup cells at build time with a manifest hash and no remote code loader. Preserve stable cell IDs and user outputs outside generated regions. CI regenerates and checks drift. A downloaded notebook must work without a checkout. Keep Cell 5 independently browsable without Cell 4 and preserve manual installed-model chat without a bootstrap pull.
+Keep Advanced Runtime Settings in Playground Cell 3 and expose the same schema in Server setup with noninteractive overrides. Server evaluation selects installed digest, profile and suite, runs, stops, compares and exports evidence against a loopback gateway. Deployment shows prerequisites and blockers, starts or stops the gateway, tests the endpoint and copies base URL and redacted examples. Manual tunnel Start remains gated by §7.
 
-| Cell | Proposed interface |
+| First use | Source files and boundary |
 |---|---|
-| 1 | Idempotent Stop, disable reconnect and drain owned workers. |
-| 2 | CPU, RAM, cgroup limits, disk, GPU inventory, backend and dependency diagnostics. Missing probes show unavailable. |
-| 3 | Install/update Ollama at runtime. Local setup and Advanced Settings with source, validate, edit, save, export, presets, reset, safe restart and restore. |
-| 4 | Preserve the documented single dynamic bootstrap. Tests never trigger it. |
-| 5 | Preserve search, pagination, manager actions and heuristic. Link verified tag results and shared gated deployment controls. |
-| 6 | Chat sessions, system prompt, generation settings, Stop, regenerate, copy, explicit JSON import/export, inspector and performance panel. Standard widgets first, front-end-dependent clipboard and scrolling with fallbacks. |
-| 7 | Select installed tag, profile and suite. Run, stop, compare and export. Starts a loopback-only gateway for contract tests. |
-| 8 | Show prerequisites and blockers, start/stop local gateway, manual tunnel, test endpoint, copy base URL and redacted client examples. |
+| P0.1 | config.py resolves loopback, model store and nonsecret settings. lifecycle.py provides headless start, attach, inspect and stop. scripts/build_notebook.py packages both notebooks. Add focused tests and lightweight offline CI. |
+| P0.2 | backend.py and resources.py centralize transport, registry, probes and budgets. Extract reusable operations from Cells 4–6 incrementally behind existing UI callbacks. |
+| P0.3–6 | gateway.py and protocols.py serve requests. agent.py and tools.py handle managed execution. evaluation.py, storage.py and telemetry.py support evidence. Add deployment code only at the gated serving milestone. |
+| As needed | Populate tests/{unit,contracts,fixtures,integration}/, pyproject.toml, dependency locks and runbooks alongside working features. No empty modules, Docker build or separate CLI in P0.1. |
 
-Target Python 3.11–3.13 initially, subject to a clean install matrix. Base uses stdlib SQLite, ipywidgets, HTTPX async, Pydantic, jsonschema, psutil, existing HTML parsing and pyngrok. Install FastAPI/Uvicorn for gateway tests or serving. Keep optional clipboard, FFmpeg, GPU probes, SDK tests, MCP and observability separate. Use one gateway worker with a dedicated owned loop and pooled connections. Marshal UI events to the notebook loop. Pin tested versions with hashes per environment after clean-room resolution. Never replace a working Colab accelerator stack just to satisfy an optional plugin. Record actual Ollama versions on every run and requalify updates.
+**Standalone export.** Keep editable notebook shells outside tagged generated regions. Bundle reviewed modules in stable path order with normalized text, a content hash and schema version. Exclude environment files, logs, paths and timestamps. Replace only owned regions and reject unexpected edits there. Load bundled modules without a checkout or remote code loader. Reject incompatible live versions until clean restart. Preserve user cells and local outputs separately from sanitized release copies. Compare two builds byte for byte, verify manifests against source and fail CI on drift. Test both exports outside the checkout. Keep Cell 5 usable without Cell 4 and chat usable without a bootstrap pull.
+
+**Ownership contract.** Default to one owner per runtime. Use private OS locks across kernels for both bind address and canonical store. Under lock probe the port, reconcile state and publish status atomically. Record random generation ID, origin, process ID and start time, executable, store identity and backend version. Keep the process handle and stop authority in the owner. Repeated start reuses a healthy matching runtime. Foreign listeners, unverifiable orphans, incompatible settings or missing lock support block launch with diagnostics. Never adopt or kill an unknown process. Recheck identity before signaling and wait for shutdown before releasing locks.
+
+A second kernel may explicitly attach to a matching verified owner for read-only inspection. Detach releases only that client's resources. Until shared admission exists, inference and model mutation stay with the owner. Hand off by stopping the playground owner before starting Server against the same store. Later route shared inference through the single serving scheduler. Defer simultaneous isolated instances until separate ports, locks, writable stores and device budgets are enforceable.
+
+Invalidate generation callbacks on Stop or rerun, disable reconnect, cancel and join owned monitors and close only verified owned tunnels. Require confirmed retirement of legacy controllers before replacement. Block ambiguous handoffs and show manual recovery. P0.1 starts zero tunnel workers. At P0.6 check generation before and after connect and close stale results. Never kill a shared ngrok agent.
+
+Target Python 3.11–3.13 initially, subject to a clean install matrix. Keep P0.1 lifecycle standard-library first. Playground alone needs ipywidgets. Later shared dependencies include stdlib SQLite, HTTPX async, Pydantic, jsonschema, psutil, and existing HTML parsing. Limit pyngrok to deployment. Install FastAPI/Uvicorn for gateway tests or serving. Keep optional clipboard, FFmpeg, GPU probes, SDK tests, MCP and observability separate. Use one gateway worker with a dedicated owned loop and pooled connections. Marshal UI events to the notebook loop. Pin tested versions with hashes per environment after clean-room resolution. Never replace a working Colab accelerator stack just to satisfy an optional plugin. Record actual Ollama versions on every run and requalify updates.
 
 ## 4. Contracts and integration
 
@@ -168,7 +180,7 @@ Verify native keys against the running binary, pinned source and observed behavi
 - On pressure pause admission, evict only idle owned models and restore the last working context. Allow one safe pre-output managed retry if the full request still fits. Otherwise offer compaction or a smaller model. Surface explicit errors for external requests. Record CPU fallback, OOM and throughput degradation.
 - Keep immutable metadata in bounded TTL/LRU caches keyed by version and digest. Separate pagination cursors from cache eviction. Invalidate on refresh, install, removal or version change. Reuse native model blobs and KV/prefix caching. Scope deterministic tool and early P1 embedding caches by principal, version and immutable input hash. Disable semantic reply caching, mutable tool caching and shared private prompt caches. Disk cache opt-in with quotas. Report only directly observed hits.
 
-### 5.1 Cell 3 Advanced Runtime Settings
+### 5.1 Advanced Runtime Settings in Playground Cell 3 and Server setup
 
 At implementation expose one validated schema through local .env, placeholder-only .env.example, Cell 3 and hardware-aware presets. These proposed APP keys belong to the application. Native Ollama keys remain in the table above. Existing OLLAMA_WEB_MODE is a notebook Web Fetch setting independent of embeddings. Optional providers and dependencies start disabled.
 
@@ -297,7 +309,7 @@ Effort bands are engineering estimates for one developer with access to test har
 
 | Order | Work and benefit | Exit evidence |
 |---|---|---|
-| P0.1 M | Isolate runtime, preserve user edits, introduce portable build, stop direct exposure | Fresh notebook with no checkout loads locally. Two setup runs produce one owned backend, no public listener or tunnel. Old controllers cannot restart a direct tunnel. Legacy notebook unchanged. |
+| P0.1 M | Isolate runtime, preserve user edits, introduce portable build, stop direct exposure | Fresh notebook with no checkout loads locally. Two setup runs produce one owned backend, no public listener or tunnel. Old controllers cannot restart a direct tunnel. Preserve legacy commands with unsafe startup paths disabled. Both exports pass §9.1. |
 | P0.2 M | Backend interface, settings, resource probes and registry | CPU and mocked GPU paths pass. Invalid config rejected before restart. Last healthy config restored after failed probe. Changed digest invalidates affected badges. Multi-page fixture reaches final source page and flags interrupted discovery. |
 | P0.3 L | Gateway and protocol spike before expanding playground | Native NDJSON and Chat SSE fixtures preserve tool IDs, split arguments, finish and usage. Unauthorized/oversized/admin requests rejected. Disconnect releases capacity. Alias resolves exact digest in local 9Router. |
 | P0.4 L | Shared runtime, context, tools, inspector and responsive UI | Two-round dependent tools plus parallel reads preserve history. Invalid calls, repeated calls, interruption, unsafe URLs, memory pressure and compact recovery pass. External transcript remains unchanged. |
@@ -311,6 +323,18 @@ Effort bands are engineering estimates for one developer with access to test har
 | P3 L per backend | Alternative engines, hierarchical caches and scheduling | Require measured improvement against Ollama on target hardware without coding quality or isolation regression. Reject configurations exceeding resource budgets. |
 | P4 L per experiment | Separate model improvement pipeline | Only consented, redacted, deduplicated verified trajectories. Split evaluation by repository. Compare SFT, LoRA/QLoRA or preference variants against frozen baseline. Verify architecture-specific adapter/GGUF export and rollback by digest before promotion. |
 
+### 9.1 P0.1 migration order and exit checklist
+
+Start each behavior change with a failing fixture, then make the smallest change and run regression checks. Review each diff and keep a rollback point before moving on.
+
+1. **Baseline.** Record HEAD, working changes, file hashes and versions. Create local branch implementation/p0.1-runtime and a local rollback tag at the verified original commit. Keep uncommitted work in a separate private snapshot. Never publish an unaudited tag. Scan reachable history, outputs, metadata and widget state with a secret scanner and manual review. Report categories only. Flag confirmed credentials for rotation and seek separate approval for history changes. Preserve private originals. Sanitize distributed copies.
+2. **Hygiene and characterization.** Ignore environment variants except the example, logs, caches, checkpoints, virtual environments, runtime state and model artifacts. Untrack the log with an index-only operation. Preserve configuration, store paths and local files. Capture offline discovery, pull selection, chat and legacy command fixtures. Add CI for syntax, secret checks and tests without model downloads or live credentials.
+3. **Isolation.** Test wildcard overrides, foreign ports, PID reuse, startup failure, stale locks and repeated Stop. Replace broad kills, raw tunnels and permissive origins in both existing notebooks. Preserve installer and update support in explicit setup. Attach and reruns skip redundant installation. No automatic pull or model migration.
+4. **Extract and package.** Use the shared lifecycle as the single implementation of step 3. Package both entry points. Test independent startup, two concurrent kernels racing for ownership, client detach, owner crash, stale callback and clean restart with disposable local stubs. Verify headless operation without widgets and no changes to model files.
+5. **Exit evidence.** Parse notebook JSON and compile every transformed Python cell, including legacy variants. Run export, drift and offline integration checks in CI. Report changed paths, test counts, risks, package size delta, startup time, peak RSS, process and thread counts and idle CPU against matched baselines. Label simulated and unavailable measurements. Require one owned backend after two starts, zero public listeners, zero tunnels and clean owned shutdown. Record live verification limits and close P0.1 before advancing.
+
+Rollback restores reviewed sources and exports with exposure disabled. Never execute historical unsafe startup cells during recovery. No gateway, embedding, compression, training or advanced backend dependencies enter this phase.
+
 ## 10. Migration, verification and open risks
 
 1. Snapshot the current working notebook and record active runtime versions. Preserve user edits, ignore local logs and IDE settings. Stop owned legacy tunnels before switching. Never silently re-enable raw forwarding on rollback.
@@ -321,5 +345,4 @@ Effort bands are engineering estimates for one developer with access to test har
 
 6. Before P1 qualification choose the first installed embedding digest and profile, Kilo index backend, export policy, routing build and hardware-specific benchmark budgets. Determine whether installed clients preserve asymmetric roles and support reliable rebuilds. Defer extra providers or a separate CPU worker until justified.
 
-**Approval requested** for the existing P0 sequence, two independent execution modes, phased protocols, early P1 indexing and measured memory policy. No runtime changes are authorized by this planning document.
-
+**Approval requested for the architecture amendment only.** Keep approved P0–P4 priorities. Authorize §9.1 on an isolated branch, including lifecycle-only safety edits to the legacy manager. Stop after verified P0.1 for review. No implementation begins before approval of this amendment.
