@@ -1,12 +1,43 @@
-# Ollama-Ngrok project memory
+# Ollama-Ngrok memory index
 
-[Ollama-Ngrok configuration rules](https://app.notion.com/p/424fb68a907081efa5ccef1a6110dec7) in the Main workspace is the primary project record. Use Notion MCP to fetch this page directly. Follow the learning workflow in [AGENTS.md](../AGENTS.md).
+[Knowledge database](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff) · [Original project home and historical fallback](https://app.notion.com/p/424fb68a907081efa5ccef1a6110dec7) · [Policy](../AGENTS.md) · [Schema, workflow and evaluation](project-memory-proposal.md)
 
-## Local reference
+[Default view](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a9070812a8593000c7f4a1ce5) · [Current state](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a9070818cbf8a000c943a2864) · [Decisions and rules](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a907081a6a353000c575990c1) · [Working knowledge](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a90708112892f000c4ad6e4ad) · [Failure prevention](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a907081789b33000c9c6edc90) · [Evidence library](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a9070812d93f0000c2326f9cd) · [Review queue](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a90708128aea0000ce7d56f92) · [History](https://app.notion.com/p/436fb68a9070814fa008f2535d1785ff?v=436fb68a9070815e9908000cd12673ee)
 
-- The repository root contains [the setup and chat notebook](../agent-ready-ollama.ipynb). Cell 3 handles local setup, Cell 5 manages models and Cell 6 handles chat. Preserve the [interactive manager](../ollamaNgrokDemo.ipynb).
-- Check notebook JSON and compile edited cells offline. Use mocked API responses for catalogue, chat and web fetch checks. Verify frontend behavior separately in the target notebook client.
-- When Notion is unavailable, consult this index and the current checkout. Use only documented, authorized fallback integrations for this project.
-- P0.1 separates [Server](../agent-server.ipynb) from Playground. Edit [shared modules](../src/ollama_ngrok/) and regenerate the notebooks. See [verification and limitations](p0.1-verification.md).
+## First read
+
+Select the Main workspace connection. Use Notion MCP query_data_sources in view mode with the view IDs above (view:// followed by the hyphenated UUID). Data source collection://436fb68a-9070-81d5-8f6d-000b3639ba52. Prefer visible fields, fetch individual records by URL for evidence or relations. Read Current state and Decisions and rules before relevant supporting views. Inspect Review queue for matching conflicts only. Default view is the unfiltered inventory for reconciliation. Use the historical record selectively when a topic has no mapping. Never assume a missing view result proves absence.
+
+Route by module and symptom. Lifecycle covers locks, startup and ownership. Server covers deployment. Playground covers catalogue and inventory. Evaluation covers test scope. Policy and Memory cover binding rules. Start with five supporting summaries, depth two, eight unique dependencies and 6,000 characters of assembled summaries. Paginate mandatory rules, decisions and checkpoints to exhaustion before ranking. Unknown applicability requires validation. See the acceptance corrections in the protocol for quota recovery. See the protocol for overflow and authority checks.
+
+The implementation checkpoint is [P0.1](p0.1-verification.md) at a6486b6. Check HEAD and [the plan](implementation-plan.md) before relying on it. Outstanding implementation review corrections stay separate. No P0.2 or push authorization. Edit [shared modules](../src/ollama_ngrok/), regenerate [Playground](../agent-ready-ollama.ipynb), [Server](../agent-server.ipynb) and [legacy manager](../ollamaNgrokDemo.ipynb). Validate JSON and compile all changed cells, use offline mocks and separately qualify live frontends.
+
+## Migration inventory
+
+Original section → disposition and numeric Memory IDs. Mapped entries cover named claims only. Preserve the entire original page for the remaining detail.
+
+| Original headings | Coverage |
+|---|---|
+| Secrets | Migrated core restrictions → 4 |
+| Runtime setup | Consolidated current ownership and deployment → 1, 5, 6. Installer details pending |
+| Agent-model catalogue | Pending |
+| Changes and validation | Consolidated constraints and evidence → 4, 9, 10. Historical checks pending |
+| Continuous learning | Consolidated → 12, 13 and protocol |
+| Catalogue pagination implementation | Pending |
+| ngrok tunnel recovery | Conflicting historical guidance resolved → 3 superseded by 5 |
+| Chat with downloaded models | Pending |
+| Manage models from the catalogue | Pending |
+| 2026-12-13 · Notebook and agent handoff | Partial → 1, 5. Other client details pending |
+| 2026-12-13 · Master plan review | Partial → 1. Research register stays in Git |
+| 2026-12-13 · Master plan refinement | Pending detailed migration. Preserve approved roadmap |
+| 2026-12-14 · Architecture review before P0.1 | Consolidated → 1, 6 |
+| 2026-12-14 · P0.1 local review | Migrated checkpoint and limits → 2, 8, 9, 10. Review notes retained |
+| Dated inventory incident within project history | Observation → 7. Unconfirmed explanation → 11 |
+
+Memory pilot evidence → 14. Hosted CI scope correction → 15 supersedes 10. [Offline runtime run 49280746678](https://github.com/DZT711/Ollama-Ngrok/actions/runs/49280746678) passed on a6486b6 only. IDs 1, 4, 5 and 12 are known decisions, never an exhaustive allowlist. Read current views for additions. Independent unseen-task evaluation is outstanding.
+
+The original inventory incident is within the Master plan review section. The seven filtered views and the complete Default view were read back on 14 December 2026.
 
 ## Pending Notion sync
+
+If blocked, use local evidence and mark missing scope. Queue only authorized unresolved writes as UTC date | topic key / ID | operation | evidence pointer | blocker | next verification. Reconcile against latest edits and read back before clearing. No pending items at migration.
