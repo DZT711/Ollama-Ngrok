@@ -6,7 +6,7 @@ Audit baseline a1ca921 on main. The immediate release test is a real Kilo Code t
 
 ## 1. Audit and decision
 
-**P0.1 review.** See [verification evidence](p0.1-verification.md). The audit below describes the pre-migration baseline. Local ownership, independent notebooks, deterministic generation and CI are now implemented. Raw ngrok startup is disabled. Later milestones remain planned.
+**P0.1 review.** See [verification evidence](p0.1-verification.md). The audit below describes the pre-migration baseline. Local ownership, independent notebooks, deterministic generation and CI are now implemented. Raw ngrok startup is disabled. Review corrections include shared installation preflight and bounded local diagnostics. The hosted baseline and subsequent local checks have separate evidence. Later milestones remain planned.
 
 | Area | Observed in the working tree | Required change |
 |---|---|---|

@@ -210,3 +210,58 @@ _runtime = Runtime(**{self.args!r})
         code += textwrap.indent(cells[3], '    ') + "\nassert _runtime.status() == 'offline'\n"
         subprocess.run([sys.executable, '-IS', '-c', code], cwd=self.root,
                        check=True, timeout=10, stdout=subprocess.DEVNULL)
+
+    def test_bounded_safe_failure_log(self):
+        self.exe.write_text(f'#!{sys.executable}\n' + """
+import os
+for i in range(128):
+    os.write(2, b"private-marker " + b"x" * 8192 + b" permission denied\\n")
+raise SystemExit(17)
+""")
+        with self.assertRaisesRegex(RuntimeError, '17'):
+            self.owner.start(timeout=5)
+        log = self.owner.diagnostics()
+        self.assertLessEqual(len(log), 32)
+        self.assertIn('permission denied', str(log))
+        self.assertNotIn('private-marker', str(log))
+        self.assertFalse(self.owner.record.exists())
+        self.assertIsNone(self.owner._reader)
+        self.assertFalse(self.owner._locks)
+
+    def test_repeated_cleanup_and_child_exit(self):
+        for _ in range(3):
+            self.owner.start()
+            worker = self.owner._reader
+            self.owner.start()
+            self.assertIs(worker, self.owner._reader)
+            self.owner._child.terminate()
+            self.owner._child.wait(timeout=5)
+            self.assertFalse(self.owner.running())
+            self.owner.stop()
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(self.owner.record.exists())
+
+    def test_timeout_cleans_worker_and_locks(self):
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            self.owner.start(timeout=0)
+        self.assertFalse(self.owner._locks)
+        self.assertIsNone(self.owner._reader)
+        self.owner.start()
+
+    def test_invalid_version_releases_resources(self):
+        self.exe.write_text(self.exe.read_text().replace('{"version":"test"}', '[]'))
+        with self.assertRaisesRegex(RuntimeError, 'version'):
+            self.owner.start()
+        self.assertFalse(self.owner._locks)
+        self.assertIsNone(self.owner._reader)
+
+    def test_stop_preserves_different_generation(self):
+        state = self.owner.start()
+        state['generation'] = 'different'
+        self.owner.record.write_text(json.dumps(state))
+        try:
+            self.owner.stop()
+            self.assertEqual(json.loads(self.owner.record.read_text()), state)
+        finally:
+            if self.owner.record.exists() and json.loads(self.owner.record.read_text()) == state:
+                self.owner.record.unlink()

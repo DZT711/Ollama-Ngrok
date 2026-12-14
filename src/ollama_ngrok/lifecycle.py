@@ -1,4 +1,5 @@
 """One Linux Ollama child per loopback port and model store, across local kernels."""
+from collections import deque
 import fcntl
 import hashlib
 import http.client
@@ -6,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import selectors
 import socket
 import subprocess
 import threading
@@ -52,6 +54,51 @@ class Runtime:
         self._guard = threading.RLock()
         self._stopping = False
 
+        self._events = deque(maxlen=32)
+        self._event_lock = threading.Lock()
+        self._reader = None
+        self._done = threading.Event()
+
+    def _log(self, event):
+        with self._event_lock:
+            self._events.append((round(time.monotonic(), 3), event))
+
+    def diagnostics(self):
+        """Local monotonic timestamps and bounded event codes, never child output."""
+        with self._event_lock:
+            return tuple(self._events)
+
+    def _drain(self, pipe):
+        # Fixed chunks handle long unterminated lines without retaining prompts or secrets.
+        markers = (b"permission denied", b"address already in use", b"out of memory",
+                   b"no space left on device", b"failed to load", b"cuda error")
+        carry = b""
+        with selectors.DefaultSelector() as selector:
+            selector.register(pipe, selectors.EVENT_READ)
+            while not self._done.is_set():
+                if not selector.select(.1):
+                    continue
+                chunk = os.read(pipe.fileno(), 4096)
+                if not chunk:
+                    return
+                data = carry + chunk.lower()
+                for marker in markers:
+                    if marker in data:
+                        self._log(marker.decode())
+                carry = data[-24:]
+
+    def _finish_reader(self):
+        if self._reader and self._reader.ident is not None:
+            # Normally the pipe reaches EOF. Descendants may retain its write end.
+            self._reader.join(.2)
+            self._done.set()
+            self._reader.join(1)
+            if self._reader.is_alive():
+                raise RuntimeError("Diagnostic reader still active. Retry Stop.")
+        self._reader = None
+        if self._child.stdout:
+            self._child.stdout.close()
+
     def _acquire(self):
         store_id = hashlib.sha256(os.fsencode(self.store)).hexdigest()
         for key in (self.port, store_id):
@@ -70,7 +117,11 @@ class Runtime:
             response = conn.getresponse()
             if response.status != 200:
                 raise RuntimeError("Unexpected version response")
-            version = json.loads(response.read(4096)).get("version")
+            try:
+                payload = json.loads(response.read(4096))
+            except ValueError:
+                raise RuntimeError("Invalid backend version response") from None
+            version = payload.get("version") if isinstance(payload, dict) else None
             if not isinstance(version, str) or not version:
                 raise RuntimeError("Missing backend version")
             return version
@@ -142,6 +193,7 @@ class Runtime:
             if self._child:
                 raise RuntimeError("Shutdown incomplete. Retry Stop.")
             try:
+                self._log("checking ownership")
                 self._acquire()
                 with socket.socket() as probe:
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -156,7 +208,12 @@ class Runtime:
                 self._child = subprocess.Popen(
                     [self.executable, "serve"], env=self.env, start_new_session=True,
                     pass_fds=tuple(lock.fileno() for lock in self._locks),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self._done.clear()
+                self._reader = threading.Thread(target=self._drain, args=(self._child.stdout,),
+                                                name="ollama-diagnostics", daemon=True)
+                self._reader.start()
+                self._log("waiting for listener")
                 pid = self._child.pid
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline and self._child.poll() is None:
@@ -164,19 +221,28 @@ class Runtime:
                         try:
                             version = self._probe()
                         except (OSError, http.client.HTTPException):
+                            self._log("version probe retry")
                             time.sleep(.05)
                             continue
                         state = dict(generation=secrets.token_hex(16), kernel=os.getpid(),
                                      owner=identity(os.getpid()), pid=pid, identity=identity(pid),
                                      origin=self.env["OLLAMA_HOST"], store=str(self.store), version=version)
                         tmp = self.record.with_suffix(".tmp")
-                        tmp.write_text(json.dumps(state))
-                        tmp.replace(self.record)
                         self._state = state
+                        try:
+                            tmp.write_text(json.dumps(state))
+                            tmp.replace(self.record)
+                        finally:
+                            tmp.unlink(missing_ok=True)
+                        self._log("ready")
                         return json.loads(json.dumps(state))
                     time.sleep(.05)
-                raise RuntimeError("Owned Ollama failed to become ready")
-            except BaseException:
+                code = self._child.poll()
+                reason = "startup deadline exceeded" if code is None else f"exited with status {code}"
+                self._log(reason)
+                raise RuntimeError(f"Ollama {reason}. Inspect runtime.diagnostics().")
+            except BaseException as error:
+                self._log("start failed: " + type(error).__name__[:48])
                 self.stop()
                 raise
 
@@ -197,8 +263,16 @@ class Runtime:
                         child.terminate()
                         self._stopping = True
                 child.wait(timeout=10)
+                self._finish_reader()
                 self._stopping = False
-                self.record.unlink(missing_ok=True)
+                if self._state and self.record.exists():
+                    try:
+                        generation = json.loads(self.record.read_text()).get("generation")
+                    except (ValueError, AttributeError):
+                        generation = None
+                    if generation == self._state["generation"]:
+                        self.record.unlink(missing_ok=True)
+                self._log(f"stopped: {child.returncode}")
             self._child = self._state = None
             while self._locks:
                 self._locks.pop().close()

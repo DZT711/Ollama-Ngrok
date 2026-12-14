@@ -18,24 +18,46 @@ def local_environment(port, store):
 
 
 def install(update=False):
-    """Explicit Linux binary install without registering or restarting system services."""
-    if shutil.which("ollama") and not update:
-        return shutil.which("ollama")
-    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    """Reuse a working installation. Validate prerequisites before any download."""
+    existing = binary_path()
+    if existing and not update:
+        return existing
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    if platform.system() != "Linux" or not arch:
+        raise RuntimeError("Automatic installation requires Linux x86_64 or aarch64.")
+    missing = [name for name in ("curl", "tar", "zstd") if not shutil.which(name)]
+    if missing:
+        raise RuntimeError("Install missing tools on the runtime host and retry: " + ", ".join(missing))
     base = Path.home() / ".local/share/ollama-ngrok"
     base.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(dir=base))
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp, "ollama.tar.zst")
-        subprocess.run(["curl", "-fsSL", "-o", archive,
-                        f"https://ollama.com/download/ollama-linux-{arch}.tar.zst"], check=True)
-        subprocess.run(["tar", "--zstd", "-xf", archive, "-C", target], check=True)
-    binary = target / "bin/ollama"
-    subprocess.run([binary, "--version"], check=True)
-    link = target / "current"
-    link.symlink_to(target)
-    link.replace(base / "current")
-    return str(binary)
+    current = base / "current"
+    stage = "download"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp, "ollama.tar.zst")
+            subprocess.run(["curl", "-fsSL", "-o", archive,
+                            f"https://ollama.com/download/ollama-linux-{arch}.tar.zst"],
+                           check=True, timeout=600, stderr=subprocess.DEVNULL)
+            stage = "extraction"
+            subprocess.run(["tar", "--zstd", "-xf", archive, "-C", target],
+                           check=True, timeout=300, stderr=subprocess.DEVNULL)
+        stage = "binary check"
+        binary = target / "bin/ollama"
+        subprocess.run([binary, "--version"], check=True, timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stage = "activation"
+        link = target / "current"
+        link.symlink_to(target)
+        link.replace(current)
+        return str(binary)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"Ollama {stage} failed ({type(error).__name__}). "
+                           "Check network, archive tools and available disk space.") from None
+    finally:
+        # Only discard staging owned by this attempt, never the previous installation.
+        if current.resolve() != target.resolve():
+            shutil.rmtree(target, ignore_errors=True)
 
 
 def binary_path():
