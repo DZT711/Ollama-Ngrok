@@ -1,0 +1,216 @@
+"""One Linux Ollama child per loopback port and model store, across local kernels."""
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import threading
+import time
+
+from .config import binary_path, local_environment, install
+
+
+def identity(pid):
+    proc = Path(f"/proc/{pid}")
+    # stat field 22 follows the parenthesized command, which may contain spaces.
+    ticks = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+    return [ticks, os.readlink(proc / "exe")]
+
+
+def owns_listener(pid, port):
+    nodes = set()
+    for fd in Path(f"/proc/{pid}/fd").iterdir():
+        try:
+            nodes.add(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+    for row in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = row.split()
+        if fields[1] == f"0100007F:{port:04X}" and fields[3] == "0A":
+            return f"socket:[{fields[9]}]" in nodes
+    return False
+
+
+class Runtime:
+    def __init__(self, port=11434, store=None, executable=None):
+        self.port = port
+        self.store = Path(store or os.getenv("OLLAMA_MODELS") or "~/.ollama/models").expanduser().resolve()
+        self.env = local_environment(port, self.store)
+        self.executable = executable or binary_path()
+        self.root = Path(f"/tmp/ollama-ngrok-{os.getuid()}")
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        stat = self.root.lstat()
+        if self.root.is_symlink() or stat.st_uid != os.getuid() or stat.st_mode & 0o077:
+            raise RuntimeError("Unsafe runtime directory")
+        self.record = self.root / f"{port}.json"
+        self._locks = []
+        self._child = self._state = None
+        self._guard = threading.RLock()
+        self._stopping = False
+
+    def _acquire(self):
+        store_id = hashlib.sha256(os.fsencode(self.store)).hexdigest()
+        for key in (self.port, store_id):
+            lock = (self.root / f"{key}.lock").open("a")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                lock.close()
+                raise RuntimeError("Port or model store already owned") from error
+            self._locks.append(lock)
+
+    def _probe(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
+        try:
+            conn.request("GET", "/api/version")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError("Unexpected version response")
+            version = json.loads(response.read(4096)).get("version")
+            if not isinstance(version, str) or not version:
+                raise RuntimeError("Missing backend version")
+            return version
+        finally:
+            conn.close()
+
+    def _verify(self, state):
+        try:
+            pid = state["pid"]
+            if (state["origin"] != self.env["OLLAMA_HOST"]
+                    or state["store"] != str(self.store)
+                    or state["identity"] != identity(pid)
+                    or state["owner"] != identity(state["kernel"])
+                    or int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1]) != state["kernel"]
+                    or not owns_listener(pid, self.port)
+                    or state["version"] != self._probe()
+                    or state != json.loads(self.record.read_text())):
+                raise RuntimeError("Runtime identity mismatch")
+        except (OSError, KeyError, ValueError, TypeError, http.client.HTTPException) as error:
+            raise RuntimeError("Stale runtime record") from error
+
+    def attach(self):
+        with self._guard:
+            if self._child:
+                raise RuntimeError("Already an owner")
+            try:
+                state = json.loads(self.record.read_text())
+            except (OSError, ValueError) as error:
+                raise RuntimeError("No valid owner record") from error
+            try:
+                with (self.root / f"{self.port}.lock").open("a") as check:
+                    try:
+                        fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        self._verify(state)
+                    else:
+                        raise RuntimeError("Owner lock missing")
+            except OSError as error:
+                raise RuntimeError("Cannot verify runtime lock") from error
+            self._state = state
+            return json.loads(json.dumps(state))
+
+    def require_owner(self):
+        with self._guard:
+            if (self._stopping or not self._child or not self._state or self._state["kernel"] != os.getpid()
+                    or self._child.poll() is not None):
+                raise RuntimeError("Start the local owner first. Attachments are read-only.")
+            self._verify(self._state)
+
+    def status(self):
+        with self._guard:
+            if not self._state:
+                return "offline"
+            self._verify(self._state)
+            return ("owner" if self._child else "inspection", self._state["generation"])
+
+    def running(self):
+        try:
+            self.require_owner()
+            return True
+        except RuntimeError:
+            return False
+
+    def start(self, timeout=15, *, install_missing=False):
+        with self._guard:
+            if self._state:
+                self.require_owner()
+                return json.loads(json.dumps(self._state))
+            if self._child:
+                raise RuntimeError("Shutdown incomplete. Retry Stop.")
+            try:
+                self._acquire()
+                with socket.socket() as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        probe.bind(("127.0.0.1", self.port))
+                    except OSError as error:
+                        raise RuntimeError("Port occupied. Refusing to replace listener.") from error
+                if not self.executable and install_missing:
+                    self.executable = install()
+                if not self.executable:
+                    raise RuntimeError("Install Ollama first")
+                self._child = subprocess.Popen(
+                    [self.executable, "serve"], env=self.env, start_new_session=True,
+                    pass_fds=tuple(lock.fileno() for lock in self._locks),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                pid = self._child.pid
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline and self._child.poll() is None:
+                    if owns_listener(pid, self.port):
+                        try:
+                            version = self._probe()
+                        except (OSError, http.client.HTTPException):
+                            time.sleep(.05)
+                            continue
+                        state = dict(generation=secrets.token_hex(16), kernel=os.getpid(),
+                                     owner=identity(os.getpid()), pid=pid, identity=identity(pid),
+                                     origin=self.env["OLLAMA_HOST"], store=str(self.store), version=version)
+                        tmp = self.record.with_suffix(".tmp")
+                        tmp.write_text(json.dumps(state))
+                        tmp.replace(self.record)
+                        self._state = state
+                        return json.loads(json.dumps(state))
+                    time.sleep(.05)
+                raise RuntimeError("Owned Ollama failed to become ready")
+            except BaseException:
+                self.stop()
+                raise
+
+    def stop(self):
+        with self._guard:
+            child = self._child
+            if child:
+                if self._state and self._state["kernel"] != os.getpid():
+                    raise RuntimeError("Only the original owner can stop this runtime")
+                if child.poll() is None and not self._stopping:
+                    try:
+                        if self._state and identity(child.pid) != self._state["identity"]:
+                            raise RuntimeError("Process identity changed. Refusing to signal.")
+                    except FileNotFoundError:
+                        # An exiting child can lose /proc/PID/exe before it is reaped.
+                        child.wait(timeout=10)
+                    else:
+                        child.terminate()
+                        self._stopping = True
+                child.wait(timeout=10)
+                self._stopping = False
+                self.record.unlink(missing_ok=True)
+            self._child = self._state = None
+            while self._locks:
+                self._locks.pop().close()
+
+
+def retire_legacy(namespace):
+    """Disable the old notebook controller without killing a shared ngrok agent."""
+    old = namespace.get("ngrok_controller")
+    if old is not None:
+        with old._lock:
+            old._stop.set()
+            old._check = old.start = old.stop = lambda *a, **kw: False
+        raise RuntimeError("Legacy controller retired. Verify tunnel closure and restart kernel.")
+    if namespace.get("ollama_server") is not None:
+        raise RuntimeError("Retire the previous server and restart this kernel first.")

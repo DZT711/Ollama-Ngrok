@@ -1,2 +1,21 @@
-# Local credentials
 .env
+.env.*
+!.env.example
+*.log
+*.log.*
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.coverage
+.venv/
+venv/
+.cache/
+.ollama/
+models/
+*.gguf
+*.safetensors
+.runtime/
+dist/
+build/
+*.egg-info/

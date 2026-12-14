@@ -1,0 +1,200 @@
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from ollama_ngrok.lifecycle import Runtime
+
+
+class Ownership(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.exe = self.root / 'ollama'
+        self.exe.write_text(f'#!{sys.executable}\n' + """
+import os, http.server
+assert 'OLLAMA_ORIGINS' not in os.environ
+host, port = os.environ['OLLAMA_HOST'].split(':')
+assert host == '127.0.0.1'
+class API(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"version":"test"}')
+http.server.HTTPServer((host, int(port)), API).serve_forever()
+""")
+        self.exe.chmod(0o700)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            self.port = sock.getsockname()[1]
+        self.args = dict(port=self.port, store=str(self.root/'models'),
+                         executable=str(self.exe))
+        self.owner = Runtime(**self.args)
+        self.addCleanup(self.owner.stop)
+
+    def test_repeat_and_handoff(self):
+        first = self.owner.start()
+        self.assertEqual(first, self.owner.start())
+        other = Runtime(**self.args)
+        with self.assertRaises(RuntimeError):
+            other.start()
+        self.assertEqual(other.attach(), first)
+        with self.assertRaises(RuntimeError):
+            other.require_owner()
+        other.stop()
+        self.owner.require_owner()
+        self.owner.stop()
+        self.owner.stop()
+        self.addCleanup(other.stop)
+        self.assertNotEqual(first, other.start())
+
+    def test_foreign(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', self.port))
+            sock.listen()
+            with self.assertRaises(RuntimeError):
+                self.owner.start()
+            self.owner.stop()
+            self.assertTrue(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+
+    def test_cross_process(self):
+        record = self.owner.start()
+        code = f'from ollama_ngrok.lifecycle import Runtime; r=Runtime(**{self.args!r}); assert r.attach()=={record!r}; r.stop()'
+        subprocess.run([sys.executable, '-c', code], check=True, timeout=5)
+        self.owner.require_owner()
+
+    def test_delayed_readiness(self):
+        from unittest.mock import patch
+        with patch.object(self.owner, '_probe', side_effect=[TimeoutError(), 'test']):
+            self.assertEqual(self.owner.start()['version'], 'test')
+
+    def test_failed_start_releases_lock(self):
+        bad = Runtime(**dict(self.args, executable='/bin/false'))
+        with self.assertRaises(RuntimeError):
+            bad.start()
+        self.owner.start()
+
+    def test_stale_record_and_pid_reuse(self):
+        import json
+        state = self.owner.start()
+        other = Runtime(**self.args)
+        state['identity'][0] = 'stale'
+        self.owner.record.write_text(json.dumps(state))
+        with self.assertRaises(RuntimeError):
+            other.attach()
+        self.assertFalse(self.owner.running())
+        self.assertIsNone(self.owner._child.poll())
+        self.owner.stop()
+        self.owner.record.write_text('{')
+        with self.assertRaises(RuntimeError):
+            other.attach()
+        self.owner.start()
+
+    def test_interrupted_shutdown(self):
+        from unittest.mock import patch
+        self.owner.start()
+        with patch.object(self.owner._child, 'wait', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.owner.stop()
+        with self.assertRaises(RuntimeError):
+            Runtime(**self.args).start()
+        self.owner.stop()
+        self.owner.start()
+
+    def test_same_store_different_port(self):
+        self.owner.start()
+        with self.assertRaises(RuntimeError):
+            Runtime(**dict(self.args, port=self.port-1)).start()
+
+    def test_wildcards_ignored(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, OLLAMA_HOST='*', OLLAMA_ORIGINS='*'):
+            r = Runtime(**self.args)
+            self.addCleanup(r.stop)
+            r.start()
+
+    def test_race(self):
+        code = f"""
+from ollama_ngrok.lifecycle import Runtime
+r = Runtime(**{self.args!r})
+input()
+try:
+    r.start()
+except RuntimeError:
+    print('blocked', flush=True)
+else:
+    print('owner', flush=True)
+    try:
+        input()
+    finally:
+        r.stop()
+"""
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            peers = [stack.enter_context(subprocess.Popen(
+                [sys.executable, '-c', code], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, text=True)) for _ in range(2)]
+            for peer in peers:
+                peer.stdin.write('\n')
+                peer.stdin.flush()
+            self.assertEqual(sorted(peer.stdout.readline().strip() for peer in peers),
+                             ['blocked', 'owner'])
+            for peer in peers:
+                if peer.poll() is None:
+                    try:
+                        peer.stdin.write('\n')
+                        peer.stdin.flush()
+                    except BrokenPipeError:
+                        pass
+                self.assertEqual(peer.wait(5), 0)
+
+    def test_owner_crash(self):
+        # Simulate abrupt kernel death. The test backend exits on its own after a short delay.
+        self.exe.write_text(self.exe.read_text().replace('import os, http.server',
+            'import os, http.server, signal; signal.alarm(2)'))
+        code = f"""
+import os
+from ollama_ngrok.lifecycle import Runtime
+r = Runtime(**{self.args!r})
+r.start()
+os._exit(0)
+"""
+        subprocess.run([sys.executable, '-c', code], timeout=5, check=True)
+        with self.assertRaises(RuntimeError):
+            self.owner.attach()
+        with self.assertRaises(RuntimeError):
+            self.owner.start()
+
+    def test_controller_retirement(self):
+        import threading
+        from types import SimpleNamespace
+        from ollama_ngrok.lifecycle import retire_legacy
+        old = SimpleNamespace(_lock=threading.Lock(), _stop=threading.Event())
+        with self.assertRaises(RuntimeError):
+            retire_legacy({'ngrok_controller': old})
+        self.assertTrue(old._stop.is_set())
+        self.assertFalse(old.start())
+        self.assertFalse(old._check())
+
+    def test_server_export_without_widgets(self):
+        import json
+        cells = [''.join(c['source']) for c in json.loads(Path('agent-server.ipynb').read_text())['cells']
+                 if c['cell_type'] == 'code']
+        # Exercise the actual server shell with a disposable port and fake binary.
+        code = cells[0] + f"""
+_runtime = Runtime(**{self.args!r})
+{cells[1]}
+before = state
+{cells[0]}
+{cells[1]}
+assert before == state and 'ipywidgets' not in sys.modules
+{cells[2]}
+{cells[3]}
+assert _runtime.status() == 'offline'
+"""
+        subprocess.run([sys.executable, '-IS', '-c', code], cwd=self.root,
+                       check=True, timeout=10, stdout=subprocess.DEVNULL)
