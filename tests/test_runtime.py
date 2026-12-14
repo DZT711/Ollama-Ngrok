@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import socket
@@ -164,10 +165,23 @@ r.start()
 os._exit(0)
 """
         subprocess.run([sys.executable, '-c', code], timeout=5, check=True)
+        record = self.owner.record.read_text()
+        state = json.loads(record)
+        self.assertEqual(state['store'], self.args['store'])
         with self.assertRaises(RuntimeError):
             self.owner.attach()
         with self.assertRaises(RuntimeError):
             self.owner.start()
+
+        # The orphan self-expires. Wait for exit before releasing its temporary home.
+        import select
+        fd = os.pidfd_open(state['pid'])
+        try:
+            self.assertTrue(select.select([fd], [], [], 5)[0])
+        finally:
+            os.close(fd)
+        if self.owner.record.read_text() == record:
+            self.owner.record.unlink()
 
     def test_controller_retirement(self):
         import threading
@@ -188,14 +202,11 @@ os._exit(0)
         code = cells[0] + f"""
 os.environ["OLLAMA_MODELS"] = {self.args["store"]!r}
 _runtime = Runtime(**{self.args!r})
-{cells[1]}
-before = state
-{cells[0]}
-{cells[1]}
-assert before == state and 'ipywidgets' not in sys.modules
-{cells[2]}
-{cells[3]}
-assert _runtime.status() == 'offline'
 """
+        import textwrap
+        body = '\n'.join([cells[1], 'before = state', cells[0], cells[1],
+                          "assert before == state and 'ipywidgets' not in sys.modules", cells[2]])
+        code += 'try:\n' + textwrap.indent(body, '    ') + '\nfinally:\n'
+        code += textwrap.indent(cells[3], '    ') + "\nassert _runtime.status() == 'offline'\n"
         subprocess.run([sys.executable, '-IS', '-c', code], cwd=self.root,
                        check=True, timeout=10, stdout=subprocess.DEVNULL)
