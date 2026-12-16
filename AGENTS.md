@@ -33,3 +33,9 @@ Apply these rules to changes in this directory.
 - Use stable topic keys and immutable IDs. Re-read before editing, guard concurrent changes, preserve revisions and verify every authorized write by read-back. Record only minimal unresolved sync items in the index and clear only confirmed entries. Report sync status. Keep private prompts, personal information, credentials, transcripts and raw logs out of memory.
 - Page through all applicable authority and checkpoint records independently of ordinary limits. If a quota, missing scope or conflict prevents validation, use saved views and direct IDs, then defer the affected action if still unresolved. Unknown applicability grants no authority.
 - For meaningful work only, append useful learning signals to an existing outcome where practical. Track retrieval, reuse, prevented or repeated failures, stale evidence, lessons and approximate context. Avoid per-action records.
+
+## Development capability routing
+
+For meaningful tasks, identify risks, evidence needs and the current review gate. Inspect the session's available skills and tools. Read [routing guidance](docs/development-skills.md) selectively. Match descriptions in .agents/skills/*/SKILL.md and load the applicable instructions even if the session catalogue has not refreshed. Combine complementary skills, prefer one workflow per purpose and reassess on new evidence or failure. Use independent subagents only when authorized, supported and useful.
+
+Use Find Skills and skills.sh for significant capability gaps after checking existing coverage. Review provenance, contents, dependencies and permissions before installing instruction-only skills. Follow the routing guide for scope and verification. No skill or tool grants additional authority. Keep security, privacy, owner review gates and the approved roadmap intact.
