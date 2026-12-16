@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 
-from .config import binary_path, local_environment, install
+from .config import binary_path, local_environment, install, settings
 
 
 def identity(pid):
@@ -42,6 +42,7 @@ class Runtime:
         self.port = port
         self.store = Path(store or os.getenv("OLLAMA_MODELS") or "~/.ollama/models").expanduser().resolve()
         self.env = local_environment(port, self.store)
+        self._configure(settings())
         self.executable = executable or binary_path()
         self.root = Path(f"/tmp/ollama-ngrok-{os.getuid()}")
         self.root.mkdir(mode=0o700, exist_ok=True)
@@ -58,6 +59,28 @@ class Runtime:
         self._event_lock = threading.Lock()
         self._reader = None
         self._done = threading.Event()
+
+    def _configure(self, values):
+        self.settings = values
+        self.env.update({k: str(v) for k, v in values.items() if k.startswith("OLLAMA_")})
+
+    def apply(self, changes):
+        """Apply to an idle owned runtime. Roll back and re-probe on failure."""
+        with self._guard:
+            previous = self.settings.copy()
+            candidate = settings({**previous, **changes}, {}, None)
+            self.require_owner()
+            if all(candidate[k] == previous[k] for k in previous if k.startswith("OLLAMA_")):
+                self._configure(candidate)
+                return
+            self.stop()
+            self._configure(candidate)
+            try:
+                self.start()
+            except BaseException:
+                self._configure(previous)
+                self.start()
+                raise
 
     def _log(self, event):
         with self._event_lock:

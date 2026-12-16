@@ -72,7 +72,31 @@ def load_settings():
             for line in path.read_text(encoding="utf-8-sig").splitlines():
                 key, sep, value = line.partition("=")
                 key = key.strip()
-                if sep and key.startswith(("OLLAMA_", "NGROK_")) and key.isidentifier():
+                if sep and key.startswith(("OLLAMA_", "NGROK_", "APP_")) and key.isidentifier():
                     if key not in ("OLLAMA_HOST", "OLLAMA_ORIGINS"):
                         os.environ.setdefault(key, value.strip().strip("'\""))
             return path
+
+
+DEFAULTS = dict(OLLAMA_NUM_PARALLEL=1, OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_MAX_QUEUE=4,
+                APP_CACHE_ENTRIES=256, APP_CONTEXT_START=4096, APP_CONTEXT_MAX=16384)
+
+
+def settings(overrides=None, environ=None, dotenv=".env"):
+    """Resolve only managed scalar keys. Explicit unknowns are rejected."""
+    env = os.environ if environ is None else environ
+    values = dict(DEFAULTS)
+    if dotenv and Path(dotenv).is_file():
+        for line in Path(dotenv).read_text().splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in values:
+                values[key.strip()] = value.partition("#")[0].strip().strip("'\"")
+    values.update({k: env[k] for k in values if k in env})
+    values.update(overrides or {})
+    for k, v in values.items():
+        if k not in DEFAULTS or not str(v).isascii() or not str(v).isdigit() or not 1 <= int(v) <= 2147483647:
+            raise ValueError(f"Invalid or unsupported setting {k}")
+        values[k] = int(v)
+    if values["APP_CONTEXT_START"] > values["APP_CONTEXT_MAX"]:
+        raise ValueError("Context start exceeds maximum")
+    return values

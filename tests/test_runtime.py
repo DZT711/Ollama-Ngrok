@@ -37,6 +37,18 @@ http.server.HTTPServer((host, int(port)), API).serve_forever()
         self.owner = Runtime(**self.args)
         self.addCleanup(self.owner.stop)
 
+    def test_failed_reconfiguration_recovers_real_owner(self):
+        self.exe.write_text(self.exe.read_text().replace(
+            'self.send_response(200)',
+            'self.send_response(503 if os.environ["OLLAMA_MAX_QUEUE"] == "971" else 200)'))
+        before = self.owner.start()
+        original = self.owner.settings.copy()
+        with self.assertRaisesRegex(RuntimeError, "Unexpected version"):
+            self.owner.apply({"OLLAMA_MAX_QUEUE": 971})
+        self.owner.require_owner()
+        self.assertEqual(self.owner.settings, original)
+        self.assertNotEqual(before["generation"], self.owner.start()["generation"])
+
     def test_repeat_and_handoff(self):
         first = self.owner.start()
         self.assertEqual(first, self.owner.start())

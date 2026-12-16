@@ -37,15 +37,17 @@ class Exports(unittest.TestCase):
         import io
         cells = [''.join(c['source']) for c in json.loads(Path('agent-ready-ollama.ipynb').read_text())['cells']
                  if c['cell_type']=='code']
-        ns = {'_runtime': Mock(), 'run': Mock(), 're': __import__('re')}
+        from ollama_ngrok.backend import Ollama
+        ns = {'Ollama': Ollama, '_runtime': Mock(port=11434, settings={'APP_CACHE_ENTRIES': 2}), 'run': Mock(), 're': __import__('re')}
         setup, pull = cells[3].split('LATEST_LLAMA_MODEL =', 1)
         exec(setup, ns)
         ns['library_models'] = lambda: ('llama2', 'llama3.2', 'llama3.10', 'unrelated')
         exec('LATEST_LLAMA_MODEL ='+pull, ns)
         self.assertEqual(ns['run'].call_args.args[0][1:], ['pull', 'llama3.10'])
         exec(cells[4].split('def open_model_catalogue')[0], ns)
-        ns['urlopen'] = Mock(return_value=io.BytesIO(b'{"models":[{"name":"example:tag"}]}'))
-        self.assertEqual(ns['installed_model_tags'](), ['example:tag'])
+        with unittest.mock.patch('ollama_ngrok.backend.urlopen') as send:
+            send.return_value = io.BytesIO(b'{"models":[{"name":"example:tag"}]}')
+            self.assertEqual(ns['installed_model_tags'](), ['example:tag'])
         import ast
         import textwrap
         fn = next(x for x in ast.walk(ast.parse(cells[5]))
@@ -54,7 +56,7 @@ class Exports(unittest.TestCase):
         ns['_runtime'].require_owner.side_effect = RuntimeError('detached')
         with self.assertRaisesRegex(RuntimeError, 'detached'):
             ns['request_api']('chat', {})
-        ns['urlopen'].assert_called_once()
+        send.assert_called_once()
 
     def test_legacy_variants(self):
         cells = [c for c in json.loads(Path('ollamaNgrokDemo.ipynb').read_text())['cells']

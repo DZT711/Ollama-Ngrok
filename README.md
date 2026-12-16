@@ -1,6 +1,6 @@
 # Ollama Model Playground and Agent Server
 
-P0.1 provides a **local-only Linux runtime**. Neither notebook opens a tunnel. The authenticated gateway and 9Router + Kilo Code qualification are later milestones in the [roadmap](docs/implementation-plan.md).
+P0.2 provides a **local-only Linux runtime**. Neither notebook opens a tunnel. The authenticated gateway and 9Router + Kilo Code qualification are later milestones in the [roadmap](docs/implementation-plan.md).
 
 ## Choose one owner
 
@@ -71,3 +71,32 @@ Once you run your chosen Manager cell, an interactive UI will appear with the fo
 - **`refresh`:** Reloads the model lists from all providers.
 - **`0` / `stop ngrok`** explain why forwarding is disabled.
 - **`stop server`** stops the owned local service.
+
+## P0.2 local backend
+
+With PYTHONPATH=src, an existing installation and an idle, free loopback port, run this from the project directory. The Server notebook exposes the same adapter as `backend` in owner mode.
+
+```python
+from ollama_ngrok.config import load_settings
+from ollama_ngrok.lifecycle import Runtime
+from ollama_ngrok.backend import Ollama
+from ollama_ngrok.resources import hardware, admit
+
+load_settings()
+runtime = Runtime()
+try:
+    runtime.start()
+    backend = Ollama(runtime)
+    print(backend.version(), backend.models(), backend.resident())
+    print(hardware())
+finally:
+    runtime.stop()
+```
+
+Use `backend.inspect("name:tag")` on a selected installed tag before consulting registry evidence. The digest, metadata including template, version and settings identify the observation. Record completed probes with `backend.registry.tested(tag, "streaming", True, key=row["key"])` only after testing that revision. Absent flags remain unknown. Preserve native names such as thinking and embedding. Use separate tests for structured output and streaming. The registry is in memory. Catalogue metadata caches retain 256 entries each without limiting pages.
+
+`backend.infer(payload)` returns a native chat response. Use a context manager and read JSON or NDJSON according to the request. Pass action="generate" for generation. HTTP errors retain their native bodies. Cancellation closes the response, with no guarantee of immediate server interruption. Load and unload require explicit calls.
+
+For the six positive integer settings in .env.example, overrides applied with `runtime.apply(changes)` take precedence over initial process environment, then the selected .env and documented defaults. APP_CONTEXT_START must fit APP_CONTEXT_MAX. Application changes need no backend restart. Recreate open UI controls to pick up new defaults. Only apply native changes to an idle owned service. A failed restart restores the previous in-memory settings and retries startup. A second failure propagates and requires inspection. No automatic precision, model or OS changes.
+
+Hardware reports logical CPU count, host RAM, filesystem space at the supplied path and NVIDIA readings when available. Unknown readings remain None. `admit(snapshot, estimate, resource, reserve)` compares caller-estimated bytes with available bytes on one device after a caller-selected reserve. This is advisory only. Check container quotas separately. No allocations, scheduling or inference measurements are implied.

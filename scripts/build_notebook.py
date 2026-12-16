@@ -12,7 +12,7 @@ NAMES = ('agent-ready-ollama', 'agent-server', 'ollamaNgrokDemo')
 
 def bundle():
     modules = {name: (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
-               for name in ('config', 'lifecycle')}
+               for name in ('config', 'backend', 'resources', 'lifecycle')}
     digest = hashlib.sha256(json.dumps(modules, sort_keys=True).encode()).hexdigest()
     return f'''{BEGIN}
 import sys
@@ -31,6 +31,8 @@ if '_loaded_core' not in globals():
         sys.modules[_key] = _module
         exec(compile(_source, _key, "exec"), vars(_module))
     Runtime = _module.Runtime
+    Ollama = sys.modules[_package + '.backend'].Ollama
+    hardware = sys.modules[_package + '.resources'].hardware
     install_ollama = sys.modules[_package + '.config'].install
     _loaded_core = _core_hash
 {END}'''
