@@ -39,6 +39,7 @@ class Exports(unittest.TestCase):
                  if c['cell_type']=='code']
         from ollama_ngrok.backend import Ollama
         ns = {'Ollama': Ollama, '_runtime': Mock(port=11434, settings={'APP_CACHE_ENTRIES': 2}), 'run': Mock(), 're': __import__('re')}
+        ns["_runtime"].adapter.return_value = Ollama(ns["_runtime"])
         setup, pull = cells[3].split('LATEST_LLAMA_MODEL =', 1)
         exec(setup, ns)
         ns['library_models'] = lambda: ('llama2', 'llama3.2', 'llama3.10', 'unrelated')

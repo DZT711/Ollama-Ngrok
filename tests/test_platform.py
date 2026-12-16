@@ -95,3 +95,24 @@ class Platform(unittest.TestCase):
             self.assertEqual(snap["container"]["cpu_limit"], .5)
             (root/"memory.current").unlink()
             self.assertIsNone(cgroup(root)["headroom"])
+
+    def test_legacy_nested(self):
+        import tempfile
+        from ollama_ngrok.resources import legacy_groups
+        with tempfile.TemporaryDirectory() as root:
+            for kind, filenames, pairs in [
+                ("memory", ("memory.limit_in_bytes", "memory.usage_in_bytes"), [(100, 95), (80, 10)]),
+                ("cpu", ("cpu.cfs_quota_us", "cpu.cfs_period_us"), [(150, 100), (-1, 100)])]:
+                for sub, pair in zip(("", "inner"), pairs):
+                    path = Path(root)/kind/sub
+                    path.mkdir()
+                    for name, value in zip(filenames, pair):
+                        (path/name).write_text(str(value))
+            r = legacy_groups(["1:cpu:/inner", "2:memory:/inner"], Path(root))
+            self.assertEqual((r["cpu_limit"], r["headroom"]), (1.5, 5))
+
+    def test_pressure(self):
+        from ollama_ngrok.config import pressure_warnings
+        self.assertTrue(pressure_warnings(settings({"OLLAMA_NUM_PARALLEL": 3}), 2))
+        with self.assertRaises(ValueError):
+            settings({"APP_CONTEXT_MAX": 2**32})

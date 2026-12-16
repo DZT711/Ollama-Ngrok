@@ -41,7 +41,7 @@ class Registry:
         arch = info.get("general.architecture") or details.get("family")
         key = hashlib.sha256(json.dumps([digest, meta, version, config], sort_keys=True).encode()).hexdigest()
         if self.rows.get(tag, {}).get("key") != key:
-            self.rows[tag] = dict(key=key, tag=tag, digest=digest, version=version,
+            self.rows[tag] = dict(portable=config.get("portable", False), key=key, tag=tag, digest=digest, version=version,
                 template_hash=hashlib.sha256(meta["template"].encode()).hexdigest()
                 if isinstance(meta.get("template"), str) else None,
                 architecture=arch, quantization=details.get("quantization_level"),
@@ -75,9 +75,48 @@ class Registry:
             row["tested_context"] = context
 
 
+class _Response:
+    """Hold the generation until the consuming caller closes the response."""
+    def __init__(self, raw, runtime, inference):
+        self.raw, self.runtime, self.pending = raw, runtime, inference
+
+    def __getattr__(self, key):
+        return getattr(self.raw, key)
+
+    def _observe(self, data):
+        if self.pending:
+            try:
+                self.pending = json.loads(data).get("done") is not True
+            except (ValueError, AttributeError):
+                pass
+        return data
+
+    def read(self, *args):
+        return self._observe(self.raw.read(*args))
+
+    def __iter__(self):
+        for line in self.raw:
+            yield self._observe(line)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        runtime, self.runtime = self.runtime, None
+        if runtime:
+            try:
+                self.raw.close()
+            finally:
+                runtime.release(self.pending)
+
+
 class Ollama:
     def __init__(self, runtime):
         self.runtime = runtime
+        self.generation = runtime.generation()
         self.registry = Registry(runtime.settings["APP_CACHE_ENTRIES"])
 
     def open(self, action, payload=None, method=None, timeout=10):
@@ -87,7 +126,18 @@ class Ollama:
         data = json.dumps(payload).encode() if payload is not None else None
         request = Request(f"http://127.0.0.1:{self.runtime.port}/api/{action}", data=data,
                           method=method, headers={"Content-Type": "application/json"})
-        return urlopen(request, timeout=timeout)
+        inference = action in ("chat", "generate")
+        self.runtime.reserve(self.generation)
+        try:
+            self.runtime.activate(self.generation)
+        except BaseException:
+            self.runtime.release(queued=True)
+            raise
+        try:
+            return _Response(urlopen(request, timeout=timeout), self.runtime, inference)
+        except BaseException:
+            self.runtime.release(inference)
+            raise
 
     def _json(self, action, payload=None):
         with self.open(action, payload) as response:
@@ -113,7 +163,7 @@ class Ollama:
     def metadata(self, tag):
         return self._json("show", {"model": tag})
 
-    def inspect(self, tag):
+    def inspect(self, tag, *, options=None, hardware=None, suite="local-v1", portable=False):
         def digest():
             return next((m["digest"] for m in self.models() if m["name"] == tag), None)
         before = digest()
@@ -128,6 +178,8 @@ class Ollama:
         config = dict(self.runtime.settings)
         for key in ("OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE", "OLLAMA_CONTEXT_LENGTH"):
             config[key] = self.runtime.env.get(key)
+        config.update(portable=portable, options=options, hardware=hardware, suite=suite,
+                      generation=None if portable else self.generation)
         return self.registry.observe(tag, before, meta, self.version(), config)
 
     def infer(self, payload, action="chat", timeout=300):

@@ -94,9 +94,19 @@ def settings(overrides=None, environ=None, dotenv=".env"):
     values.update({k: env[k] for k in values if k in env})
     values.update(overrides or {})
     for k, v in values.items():
-        if k not in DEFAULTS or not str(v).isascii() or not str(v).isdigit() or not 1 <= int(v) <= 2147483647:
+        if k not in DEFAULTS or not str(v).isascii() or not str(v).isdigit() or not 1 <= int(v) <= (2**32-1 if k.startswith("APP_CONTEXT_") else 2**63-1):
             raise ValueError(f"Invalid or unsupported setting {k}")
         values[k] = int(v)
     if values["APP_CONTEXT_START"] > values["APP_CONTEXT_MAX"]:
         raise ValueError("Context start exceeds maximum")
     return values
+
+
+def pressure_warnings(values, logical_cpus):
+    """Capacity hints only. Neither token counts nor CPU counts predict VRAM."""
+    hints = []
+    if logical_cpus and values["OLLAMA_NUM_PARALLEL"] > logical_cpus:
+        hints.append("Parallel sequences exceed available CPUs")
+    if values["OLLAMA_MAX_LOADED_MODELS"] > 1:
+        hints.append("Concurrent model residency needs measured memory headroom")
+    return hints

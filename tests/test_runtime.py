@@ -277,3 +277,20 @@ raise SystemExit(17)
         finally:
             if self.owner.record.exists() and json.loads(self.owner.record.read_text()) == state:
                 self.owner.record.unlink()
+
+    def test_generation_lease(self):
+        import concurrent.futures
+        gen = self.owner.start()["generation"]
+        self.owner.reserve(gen)
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            for fn in (self.owner.stop, lambda: self.owner.apply({"OLLAMA_MAX_QUEUE": 9})):
+                with self.assertRaises(RuntimeError):
+                    pool.submit(fn).result(2)
+        self.owner.activate(gen)
+        with self.assertRaises(RuntimeError):
+            self.owner.stop()
+        self.owner.release(True)
+        self.assertFalse(self.owner.running())
+        self.owner.start()
+        with self.assertRaises(RuntimeError):
+            self.owner.reserve(gen)

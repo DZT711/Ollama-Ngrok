@@ -55,10 +55,57 @@ class Runtime:
         self._guard = threading.RLock()
         self._stopping = False
 
+        self.active = self.queued = 0
+        self.quarantined = False
+        self._adapter = None
+        self._portable_registry = None
         self._events = deque(maxlen=32)
         self._event_lock = threading.Lock()
         self._reader = None
         self._done = threading.Event()
+
+    def adapter(self):
+        from .backend import Ollama
+        with self._guard:
+            if self._adapter is None:
+                self._adapter = Ollama(self)
+                if self._portable_registry is not None:
+                    self._adapter.registry = self._portable_registry
+                self._portable_registry = self._adapter.registry
+            return self._adapter
+
+    def generation(self):
+        with self._guard:
+            self.require_owner()
+            return self._state["generation"]
+
+    def reserve(self, generation):
+        with self._guard:
+            if self.quarantined or generation != self.generation():
+                raise RuntimeError("Retired runtime")
+            self.queued += 1
+
+    def activate(self, generation):
+        with self._guard:
+            if self.quarantined or generation != self.generation():
+                raise RuntimeError("Stale request")
+            self.queued -= 1
+            self.active += 1
+
+    def release(self, uncertain=False, *, queued=False):
+        with self._guard:
+            if queued:
+                self.queued -= 1
+            else:
+                self.active -= 1
+            self.quarantined |= uncertain
+            if self.quarantined and not (self.active or self.queued):
+                self._log("uncertain completion, retiring owner")
+                self.stop()
+
+    def _idle(self):
+        if self.active or self.queued:
+            raise RuntimeError("Requests outstanding. Drain before changing runtime.")
 
     def _configure(self, values):
         self.settings = values
@@ -67,6 +114,7 @@ class Runtime:
     def apply(self, changes):
         """Apply to an idle owned runtime. Roll back and re-probe on failure."""
         with self._guard:
+            self._idle()
             previous = self.settings.copy()
             candidate = settings({**previous, **changes}, {}, None)
             self.require_owner()
@@ -271,6 +319,7 @@ class Runtime:
 
     def stop(self):
         with self._guard:
+            self._idle()
             child = self._child
             if child:
                 if self._state and self._state["kernel"] != os.getpid():
@@ -296,7 +345,12 @@ class Runtime:
                     if generation == self._state["generation"]:
                         self.record.unlink(missing_ok=True)
                 self._log(f"stopped: {child.returncode}")
-            self._child = self._state = None
+            if self._portable_registry is not None:
+                for row in self._portable_registry.rows.values():
+                    if not row.get("portable"):
+                        row.update(tested={}, tested_context=None, inferred={})
+            self._child = self._state = self._adapter = None
+            self.quarantined = False
             while self._locks:
                 self._locks.pop().close()
 

@@ -28,7 +28,16 @@ def hardware(path="."):
         gpu = devices
     except (ValueError, OSError, subprocess.SubprocessError):
         pass
-    return dict(container=cgroup(), cpu=os.cpu_count(), ram=dict(total=memory.get("MemTotal"),
+    container = cgroup()
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = None
+    def smallest(*items):
+        return min((x for x in items if x is not None), default=None)
+    effective = dict(cpu=smallest(affinity, container["cpu_limit"]),
+                     ram=smallest(memory.get("MemAvailable"), container["headroom"]))
+    return dict(container=container, affinity=affinity, effective_upper_bounds=effective, cpu=os.cpu_count(), ram=dict(total=memory.get("MemTotal"),
                 available=memory.get("MemAvailable")), gpu=gpu,
                 disk=dict(total=disk.total, available=disk.free, used=disk.used))
 
@@ -48,14 +57,17 @@ def admit(snapshot, estimate, resource="ram", reserve=0):
 
 def cgroup(root=None):
     """Visible Linux v2 hierarchy. Headroom excludes reclaimable cache."""
-    result = dict(memory_limit=None, current=None, headroom=None, cpu_limit=None)
+    result = dict(version=None, memory_limit=None, current=None, headroom=None, cpu_limit=None)
     try:
         base = root or Path("/sys/fs/cgroup")
         if root is None:
             line = Path("/proc/self/cgroup").read_text().strip()
-            if not line.startswith("0::/") or ".." in Path(line[3:]).parts:
+            if not line.startswith("0::/"):
+                return legacy_groups(line.splitlines(), base)
+            if ".." in Path(line[3:]).parts:
                 return result
             root = base / line[4:]
+        result["version"] = 2
         def read(name):
             try:
                 return (root / name).read_text().strip()
@@ -78,4 +90,46 @@ def cgroup(root=None):
                       cpu_limit=min(quotas, default=None))
     except (OSError, ValueError):
         pass
+    return result
+
+
+def legacy_groups(lines, base=Path("/sys/fs/cgroup")):
+    """Standard Linux v1 controller mounts. Walk visible parent constraints."""
+    result = dict(version=1, memory_limit=None, current=None, headroom=None, cpu_limit=None)
+    for line in lines:
+        _, controllers, path = line.split(":", 2)
+        if ".." in Path(path).parts:
+            continue
+        for kind in ("memory", "cpu"):
+            if kind not in controllers.split(","):
+                continue
+            mount = base / controllers
+            if not mount.exists():
+                mount = base / kind
+            node = mount / path.lstrip("/")
+            def number(name):
+                return int((node / name).read_text())
+            limits, remaining = [], []
+            try:
+                if kind == "memory":
+                    result["current"] = number("memory.usage_in_bytes")
+                while True:
+                    if kind == "memory":
+                        limit = number("memory.limit_in_bytes")
+                        if limit < 2**63 - 65536:
+                            limits.append(limit)
+                            remaining.append(max(0, limit - number("memory.usage_in_bytes")))
+                    else:
+                        quota = number("cpu.cfs_quota_us")
+                        if quota > 0:
+                            limits.append(quota / number("cpu.cfs_period_us"))
+                    if node == mount:
+                        break
+                    node = node.parent
+                if kind == "memory":
+                    result.update(memory_limit=min(limits, default=None), headroom=min(remaining, default=None))
+                else:
+                    result["cpu_limit"] = min(limits, default=None)
+            except (OSError, ValueError, ZeroDivisionError):
+                continue
     return result
