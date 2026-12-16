@@ -25,6 +25,10 @@ class Exports(unittest.TestCase):
             cells = json.loads(Path(name).read_text())['cells']
             cell, = [c for c in cells if 'runtime-core' in c['metadata'].get('tags', [])]
             code = ''.join(cell['source']).split('# End generated core')[0]
+            playground = name == 'agent-ready-ollama.ipynb'
+            code += f"\nassert ('ManagedSession' in globals()) == {playground!r}"
+            if playground:
+                code += "\nassert ManagedSession.__module__.endswith('.agent')"
             with tempfile.TemporaryDirectory() as cwd:
                 subprocess.run([sys.executable, '-IS', '-c', code + '\nassert Runtime and not Runtime().running()'],
                                cwd=cwd, check=True)

@@ -373,3 +373,19 @@ class Routes(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(b"other:tag", result.content)
                 self.assertIn(b"error", result.content)
                 await self.g.drain()
+
+    async def test_external_history_and_tools_untouched(self):
+        history = [
+            dict(role="user", content="Keep this verbatim"),
+            dict(role="assistant", content="", tool_calls=[{
+                "id":"x", "type":"function", "function":{"name":"external_tool", "arguments":"{}"}}]),
+            dict(role="tool", tool_call_id="x", content="external output"),
+            dict(role="user", content="continue"),
+        ]
+        for path, result in [(CHAT, SSE), ("/api/chat", ND)]:
+            self.output = result
+            raw = json.dumps(dict(BODY,messages=history,tools=[{"type":"function",
+                "function":{"name":"external_tool","parameters":{"type":"object"}}}]), indent=1).encode()
+            reply = await self.c.post(path, content=raw)
+            self.assertEqual(reply.content,result)
+            self.assertEqual(self.received_raw,raw)

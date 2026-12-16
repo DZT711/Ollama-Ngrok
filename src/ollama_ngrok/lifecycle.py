@@ -17,6 +17,7 @@ import time
 from .config import binary_path, local_environment, install, settings
 
 
+managed_settings = ContextVar("managed_settings", default=None)
 abandoned = ContextVar("abandoned", default=None)
 
 
@@ -101,6 +102,10 @@ class Runtime:
             if self.quarantined or generation != self.generation():
                 raise RuntimeError("Stale request")
             _check_transition()
+            expected = managed_settings.get()
+            if expected is not None and (expected != self.settings or
+                                         self.active >= self.settings["OLLAMA_NUM_PARALLEL"]):
+                raise RuntimeError("Managed request busy or settings changed")
             if self.queued <= 0:
                 raise RuntimeError("No queued reservation")
             self.queued -= 1

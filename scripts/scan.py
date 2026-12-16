@@ -85,7 +85,7 @@ if __name__ == '__main__':
     from build_notebook import bundle
     # Only deterministic core and cell digests regenerated from this checkout.
     digests = set()
-    for block in (bundle(), bundle(server=True)):
+    for block in (bundle(), bundle(server=True), bundle(playground=True)):
         digests.add(hashlib.sha256(block.encode()).hexdigest())
         digests.add(block.split('_core_hash = "', 1)[1].split('"', 1)[0])
     hits = collections.Counter()
