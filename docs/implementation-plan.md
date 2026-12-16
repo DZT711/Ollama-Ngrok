@@ -347,4 +347,4 @@ Rollback restores reviewed sources and exports with exposure disabled. Never exe
 
 6. Before P1 qualification choose the first installed embedding digest and profile, Kilo index backend, export policy, routing build and hardware-specific benchmark budgets. Determine whether installed clients preserve asymmetric roles and support reliable rebuilds. Defer extra providers or a separate CPU worker until justified.
 
-**Review gate.** Architecture and §9.1 approved on 14 December 2026. Final local gate passed 16 December 2026. P0.2 authorized locally. Stop for review before P0.3. Preserve the remaining roadmap and require separate approval for live external integration.
+**Review gate.** Architecture and §9.1 approved on 14 December 2026. Final local gate passed 16 December 2026. P0.2 accepted. P0.3 authorized locally. Stop for review before P0.4. Preserve the remaining roadmap and require separate approval for live external integration.

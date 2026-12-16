@@ -1,6 +1,6 @@
 # Ollama Model Playground and Agent Server
 
-P0.2 provides a **local-only Linux runtime**. Neither notebook opens a tunnel. The authenticated gateway and 9Router + Kilo Code qualification are later milestones in the [roadmap](docs/implementation-plan.md).
+P0.2 provides a **local-only Linux runtime**. Neither notebook opens a tunnel. See the [optional P0.3 gateway and verification guide](docs/p0.3-verification.md). 9Router and Kilo Code qualification remains pending.
 
 ## Choose one owner
 
@@ -99,4 +99,4 @@ Use `backend.inspect("name:tag")` on a selected installed tag before consulting 
 
 For the six positive integer settings in .env.example, overrides applied with `runtime.apply(changes)` take precedence over initial process environment, then the selected .env and documented defaults. APP_CONTEXT_START must fit APP_CONTEXT_MAX. Application changes need no backend restart. Recreate open UI controls to pick up new defaults. Only apply native changes to an idle owned service. A failed restart restores the previous in-memory settings and retries startup. A second failure propagates and requires inspection. No automatic precision, model or OS changes.
 
-Hardware reports logical CPU count, host RAM, filesystem space at the supplied path and NVIDIA readings when available. Unknown readings remain None. `admit(snapshot, estimate, resource, reserve)` compares caller-estimated bytes with available bytes on one device after a caller-selected reserve. This is advisory only. Check container quotas separately. No allocations, scheduling or inference measurements are implied.
+Hardware reports logical CPU count, host RAM, filesystem space at the supplied path and NVIDIA readings when available. Unknown readings remain None. `admit(snapshot, estimate, resource, reserve)` compares caller-estimated bytes with available bytes on one device after a caller-selected reserve. This is advisory only. Inspect visible cgroup and affinity upper bounds separately. No allocations, scheduling or inference measurements are implied.
