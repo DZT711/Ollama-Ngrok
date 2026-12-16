@@ -1,3 +1,4 @@
 detect-secrets==1.5.0
 ipython==8.37.0
 nbformat==5.10.4
+-r ../requirements-gateway.txt

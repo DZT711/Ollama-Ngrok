@@ -11,7 +11,7 @@ def local_environment(port, store):
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid port")
     env = os.environ.copy()
-    for key in ("OLLAMA_ORIGINS", "NGROK_AUTHTOKEN", "NGROK_TOKEN", "OLLAMA_API_KEY"):
+    for key in ("GATEWAY_API_KEY", "ROUTER_API_KEY", "OLLAMA_ORIGINS", "NGROK_AUTHTOKEN", "NGROK_TOKEN", "OLLAMA_API_KEY"):
         env.pop(key, None)
     env.update(OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=str(store))
     return env
@@ -72,7 +72,7 @@ def load_settings():
             for line in path.read_text(encoding="utf-8-sig").splitlines():
                 key, sep, value = line.partition("=")
                 key = key.strip()
-                if sep and key.startswith(("OLLAMA_", "NGROK_", "APP_")) and key.isidentifier():
+                if sep and key.startswith(("OLLAMA_", "NGROK_", "APP_", "GATEWAY_")) and key.isidentifier():
                     if key not in ("OLLAMA_HOST", "OLLAMA_ORIGINS"):
                         os.environ.setdefault(key, value.strip().strip("'\""))
             return path
@@ -93,8 +93,14 @@ def settings(overrides=None, environ=None, dotenv=".env"):
                 values[key.strip()] = value.partition("#")[0].strip().strip("'\"")
     values.update({k: env[k] for k in values if k in env})
     values.update(overrides or {})
+    # Native counts use signed machine integers. Context lengths use unsigned token counts.
+    import sys
+    bounds = dict(OLLAMA_NUM_PARALLEL=sys.maxsize, OLLAMA_MAX_QUEUE=sys.maxsize,
+                  OLLAMA_MAX_LOADED_MODELS=sys.maxsize, APP_CACHE_ENTRIES=sys.maxsize,
+                  APP_CONTEXT_START=2**32-1, APP_CONTEXT_MAX=2**32-1)
     for k, v in values.items():
-        if k not in DEFAULTS or not str(v).isascii() or not str(v).isdigit() or not 1 <= int(v) <= (2**32-1 if k.startswith("APP_CONTEXT_") else 2**63-1):
+        if (k not in bounds or not str(v).isascii() or not str(v).isdigit()
+                or not 1 <= int(v) <= bounds[k]):
             raise ValueError(f"Invalid or unsupported setting {k}")
         values[k] = int(v)
     if values["APP_CONTEXT_START"] > values["APP_CONTEXT_MAX"]:

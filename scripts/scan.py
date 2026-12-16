@@ -40,10 +40,11 @@ def sections(name, data):
 
 if __name__ == '__main__':
     from build_notebook import bundle
-    block = bundle()
-    # Only the two deterministic SHA-256 digests computed from this checkout.
-    digests = {hashlib.sha256(block.encode()).hexdigest(),
-               block.split('_core_hash = "', 1)[1].split('"', 1)[0]}
+    # Only deterministic core and cell digests regenerated from this checkout.
+    digests = set()
+    for block in (bundle(), bundle(server=True)):
+        digests.add(hashlib.sha256(block.encode()).hexdigest())
+        digests.add(block.split('_core_hash = "', 1)[1].split('"', 1)[0])
     hits = collections.Counter()
     with tempfile.TemporaryDirectory() as root, default_settings():
         for count, (name, data) in enumerate(inputs('--history' in sys.argv), 1):

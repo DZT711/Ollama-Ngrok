@@ -10,10 +10,14 @@ END = '# End generated core'
 NAMES = ('agent-ready-ollama', 'agent-server', 'ollamaNgrokDemo')
 
 
-def bundle():
+def bundle(server=False):
     modules = {name: (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
                for name in ('config', 'backend', 'resources', 'lifecycle')}
-    digest = hashlib.sha256(json.dumps(modules, sort_keys=True).encode()).hexdigest()
+    optional = {}
+    if server:
+        optional = {name: (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
+                    for name in ('protocols', 'gateway')}
+    digest = hashlib.sha256(json.dumps({**modules, **optional}, sort_keys=True).encode()).hexdigest()
     return f'''{BEGIN}
 import sys
 from types import ModuleType
@@ -34,6 +38,16 @@ if '_loaded_core' not in globals():
     Ollama = sys.modules[_package + '.backend'].Ollama
     hardware = sys.modules[_package + '.resources'].hardware
     install_ollama = sys.modules[_package + '.config'].install
+    _optional = {optional!r}
+    def gateway_module():
+        for name, source in _optional.items():
+            key = _package + '.' + name
+            if key not in sys.modules:
+                module = ModuleType(key)
+                module.__package__ = _package
+                exec(compile(source, key, "exec"), vars(module))
+                sys.modules[key] = module
+        return sys.modules[_package + '.gateway']
     _loaded_core = _core_hash
 {END}'''
 
@@ -48,7 +62,7 @@ def render(raw):
     meta = cell['metadata']
     if not sep or not end or meta.get('core_hash') != hashlib.sha256(old.encode()).hexdigest():
         raise ValueError('Generated region edited. Review changes before rebuilding.')
-    block = bundle()
+    block = bundle(cell.get("id") == "setup" and any(c.get("id") == "gateway" for c in nb["cells"]))
     meta['core_hash'] = hashlib.sha256(block.encode()).hexdigest()
     cell['source'] = (prefix + block + suffix).splitlines(True)
     return json.dumps(nb, indent=2 if nb["nbformat_minor"] == 0 else 1, ensure_ascii=False) + '\n'

@@ -219,7 +219,7 @@ _runtime = Runtime(**{self.args!r})
         body = '\n'.join([cells[1], 'before = state', cells[0], cells[1],
                           "assert before == state and 'ipywidgets' not in sys.modules", cells[2]])
         code += 'try:\n' + textwrap.indent(body, '    ') + '\nfinally:\n'
-        code += textwrap.indent(cells[3], '    ') + "\nassert _runtime.status() == 'offline'\n"
+        code += textwrap.indent('\n'.join(cells[3:]), '    ') + "\nassert _runtime.status() == 'offline'\n"
         subprocess.run([sys.executable, '-IS', '-c', code], cwd=self.root,
                        check=True, timeout=10, stdout=subprocess.DEVNULL)
 
@@ -294,3 +294,39 @@ raise SystemExit(17)
         self.owner.start()
         with self.assertRaises(RuntimeError):
             self.owner.reserve(gen)
+
+    def test_worker(self):
+        import secrets
+        import http.client
+        from unittest.mock import patch
+        from ollama_ngrok.gateway import start_gateway
+        self.owner.start()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with patch.dict(os.environ, GATEWAY_PORT=str(port), GATEWAY_API_KEY=secrets.token_hex(),
+                        GATEWAY_ALLOWED_MODELS='{"a:b":"digest"}'):
+            worker = start_gateway(self.owner)
+            try:
+                self.assertIs(worker, start_gateway(self.owner))
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/health")
+                self.assertEqual(conn.getresponse().status, 200)
+                conn.close()
+            finally:
+                worker.stop()
+            self.assertFalse(worker.thread.is_alive())
+
+    def test_adapter_generation_and_safe_restart(self):
+        from unittest.mock import patch
+        self.owner.start()
+        client = self.owner.adapter()
+        self.assertIs(client, self.owner.adapter())
+        self.owner.stop()
+        self.owner.start()
+        with patch('ollama_ngrok.backend.urlopen') as send:
+            with self.assertRaises(RuntimeError):
+                client.models()
+            send.assert_not_called()
+        self.assertIsNot(client, self.owner.adapter())
+        self.assertEqual(self.owner.queued + self.owner.active, 0)
