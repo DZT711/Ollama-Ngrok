@@ -81,3 +81,17 @@ class Platform(unittest.TestCase):
         self.assertEqual(len(set(row[0] for p in range(1, 4) for row in page(p)[0])), 45)
         ns["agent_candidate"] = lambda m, *_: (m, "METADATA ERROR" if m=="0" else "AGENT READY")
         self.assertTrue(page(3, only_agent_ready=True)[-1])
+
+    def test_container(self):
+        from ollama_ngrok.resources import cgroup
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/"memory.max").write_text("100")
+            (root/"memory.current").write_text("80")
+            (root/"cpu.max").write_text("50000 100000")
+            snap = dict(ram={"available": 200}, container=cgroup(root))
+            self.assertFalse(admit(snap, 21))
+            self.assertEqual(snap["container"]["cpu_limit"], .5)
+            (root/"memory.current").unlink()
+            self.assertIsNone(cgroup(root)["headroom"])
