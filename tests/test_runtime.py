@@ -220,7 +220,7 @@ _runtime = Runtime(**{self.args!r})
                           "assert before == state and 'ipywidgets' not in sys.modules", cells[2]])
         code += 'try:\n' + textwrap.indent(body, '    ') + '\nfinally:\n'
         code += textwrap.indent('\n'.join(cells[3:]), '    ') + "\nassert _runtime.status() == 'offline'\n"
-        subprocess.run([sys.executable, '-IS', '-c', code], cwd=self.root,
+        subprocess.run([sys.executable, '-IS', '-'], input=code.encode(), cwd=self.root,
                        check=True, timeout=10, stdout=subprocess.DEVNULL)
 
     def test_bounded_safe_failure_log(self):

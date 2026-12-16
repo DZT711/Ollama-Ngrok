@@ -16,7 +16,7 @@ def bundle(server=False):
     optional = {}
     if server:
         optional = {name: (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
-                    for name in ('protocols', 'gateway')}
+                    for name in ('protocols', 'budgets', 'leases', 'gateway')}
     digest = hashlib.sha256(json.dumps({**modules, **optional}, sort_keys=True).encode()).hexdigest()
     return f'''{BEGIN}
 import sys

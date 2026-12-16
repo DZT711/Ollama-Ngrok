@@ -19,8 +19,10 @@ EVENTS = [
         {"index": 1, "id": "y", "function": {"arguments": "{}"}}]}}]},
     {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]},
                   "finish_reason": "tool_calls"}]}, {"choices": [], "usage": {"total_tokens": 9}}]
+for event in EVENTS[:2]:
+    event["model"] = TAG
 SSE = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in EVENTS) + b"data: [DONE]\n\n"
-ND = '{"message":{"content":"猫"}}\n{"done":true}\n'.encode()
+ND = '{"model":"test:latest","message":{"content":"猫"}}\n{"done":true}\n'.encode()
 
 
 class Chunks(httpx.AsyncByteStream):
@@ -34,7 +36,9 @@ class Chunks(httpx.AsyncByteStream):
 
 class Routes(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.runtime = Mock(port=11434, settings={"OLLAMA_NUM_PARALLEL": 1})
+        self.runtime = Mock(port=11434, env={"OLLAMA_CONTEXT_LENGTH":"4096"},
+                            settings={"OLLAMA_NUM_PARALLEL": 1, "APP_CONTEXT_MAX":4096,
+                                      "APP_GENERATION_MAX":4096})
         self.runtime.generation.return_value = "gen"
         self.runtime.adapter().registry = Registry(4)
         self.runtime._state = dict(origin="127.0.0.1:11434", version="1", generation="gen")
@@ -47,6 +51,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.g.close)
         self.output = SSE
         self.digest = "abc"
+        self.meta = {"capabilities":["tools"], "parameters":"num_predict 64"}
 
     async def reply(self, r):
         self.assertNotIn("authorization", r.headers)
@@ -54,9 +59,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"models": [{"name": TAG, "digest": self.digest},
                                                         {"name": "hidden", "digest": "bad"}]})
         if r.url.path == "/api/show":
-            return httpx.Response(200, json={"capabilities": ["tools"]})
+            return httpx.Response(200, json=self.meta)
         if r.url.path == "/api/version":
             return httpx.Response(200, json={"version": "1"})
+        self.received_raw = r.content
         self.received = json.loads(r.content)
         if isinstance(self.output, int):
             return httpx.Response(self.output, text=self.key)
@@ -86,14 +92,15 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.received, body)
         self.output = ND
         self.assertEqual((await self.c.post("/api/chat", json=BODY)).content, ND)
-        self.output = b'{"response":"ok","done":true}'
+        self.output = b'{"model":"test:latest","response":"ok","done":true}'
         self.assertEqual((await self.c.post("/api/generate", json=dict(model=TAG, prompt="hi", stream=False))).content, self.output)
 
     async def test_truncated(self):
         self.output = SSE[:-14]
         result = await self.c.post(CHAT, json=BODY)
         self.assertIn("error", result.text)
-        self.runtime.release.assert_called_with(True)
+        await self.g.drain()
+        self.runtime.release.assert_called_once_with(True)
 
     async def test_identity(self):
         self.digest = "replacement"
@@ -142,7 +149,8 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         await self.g.client.aclose()
         self.g.client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(slow))
         self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 504)
-        self.runtime.release.assert_called_with(True)
+        await self.g.drain()
+        self.runtime.release.assert_called_once_with(True)
 
     async def test_disconnect(self):
         import asyncio
@@ -163,7 +171,8 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         await self.g.exchange(dict(headers=[(b"authorization", self.g.auth)], path=CHAT,
                                    query_string=b""), receive, AsyncMock())
         self.assertIn("client disconnected", self.g.events)
-        self.runtime.release.assert_called_with(True)
+        await self.g.drain()
+        self.runtime.release.assert_called_once_with(True)
         self.assertEqual(self.g.outstanding, 0)
 
     async def test_schema_and_fragmented_invalid_json(self):
@@ -177,3 +186,190 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.c.post(CHAT, content=raw)).status_code, 400)
         res = await self.c.post("/api/generate", json=dict(model=TAG, prompt="", keep_alive=0))
         self.assertEqual(res.status_code, 400)
+
+    async def test_deadline_during_ownership(self):
+        import time
+        self.g.deadline = .03
+        self.runtime.reserve.side_effect = lambda gen: time.sleep(.08)
+        start = time.monotonic()
+        req = asyncio.create_task(self.c.get("/ready"))
+        await asyncio.sleep(.005)
+        self.assertEqual((await self.c.get("/health")).status_code, 200)
+        self.assertEqual((await req).status_code, 504)
+        self.assertLess(time.monotonic() - start, .075)
+        await self.g.drain()
+        self.runtime.activate.assert_not_called()
+        self.runtime.release.assert_called_once_with(queued=True)
+        self.assertEqual(self.g.outstanding, 0)
+
+    async def test_late_activation(self):
+        import time
+        self.g.deadline = .03
+        self.runtime.activate.side_effect = lambda gen: time.sleep(.08)
+        self.assertEqual((await self.c.get("/ready")).status_code, 504)
+        await self.g.drain()
+        self.runtime.release.assert_called_once_with(False)
+        self.assertEqual(self.g.outstanding, 0)
+
+    async def test_nonstream_identity(self):
+        for path in [CHAT, "/api/chat"]:
+            for name in [None, "other:tag"]:
+                event = dict(done=True, choices=[{"finish_reason": "stop"}])
+                if name:
+                    event["model"] = name
+                self.output = json.dumps(event).encode()
+                result = await self.c.post(path, json=dict(BODY, stream=False))
+                self.assertEqual(result.status_code, 502)
+                await self.g.drain()
+
+    async def test_budgets(self):
+        self.g.rate = 100
+        for count in [False, None, -1, -2, 0, 1.5, "3", 4097, 2**64]:
+            for key in ["max_tokens", "max_completion_tokens"]:
+                payload = dict(BODY, **{key:count})
+                self.assertEqual((await self.c.post(CHAT,json=payload)).status_code,400)
+            for key in ["num_ctx", "num_predict"]:
+                payload = dict(BODY,options={key:count})
+                self.assertEqual((await self.c.post("/api/chat",json=payload)).status_code,400)
+        self.assertFalse(hasattr(self, "received"))
+
+    async def test_effective_budgets_and_original_bytes(self):
+        self.meta = {}
+        for path, extra in [(CHAT, {"max_tokens": 4096}),
+                            ("/api/chat", {"options": {"num_ctx": 4096, "num_predict": 4096}})]:
+            self.output = SSE if path == CHAT else ND
+            raw = json.dumps(dict(BODY, **extra), indent=2).encode()
+            self.assertEqual((await self.c.post(path, content=raw)).status_code, 200)
+            self.assertEqual(self.received_raw, raw)
+            self.assertEqual((await self.c.post(path, json=BODY)).status_code, 400)
+        self.runtime.settings["APP_GENERATION_MAX"] = 8
+        for extra in [{"max_completion_tokens": 1}, {"max_tokens": 9},
+                      {"max_tokens": 1, "max_completion_tokens": 1}]:
+            self.assertEqual((await self.c.post(CHAT, json=dict(BODY, **extra))).status_code, 400)
+        self.runtime.env.clear()
+        self.assertEqual((await self.c.post(CHAT, json=dict(BODY, max_tokens=1))).status_code, 400)
+        self.meta = {"model_info": {"general.architecture": "a", "a.context_length": 128}}
+        for params in ["num_ctx 129", "num_ctx 4097", "num_ctx 128\nnum_predict -1",
+                       "num_ctx 4\nnum_predict 5", "num_ctx 128\nnum_predict 9",
+                       "num_ctx 128\nnum_predict 1\nnum_predict 2"]:
+            self.meta["parameters"] = params
+            self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 400)
+        self.output = SSE
+        self.meta["parameters"] = "num_ctx 128\nnum_predict 8"
+        self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 200)
+
+    async def test_response_caps(self):
+        self.g.metadata_limit = 1
+        self.assertEqual((await self.c.get("/ready")).status_code, 503)
+        self.g.metadata_limit = 256
+        self.meta["template"] = "x"*300
+        self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 503)
+        self.assertFalse(hasattr(self, "received"))
+        del self.meta["template"]
+        self.g.response_limit = 8
+        self.output = b'{"model":"test:latest","done":true}'
+        result = await self.c.post("/api/chat", json=dict(BODY, stream=False))
+        self.assertEqual(result.status_code, 502)
+        await self.g.drain()
+        self.g.frame_limit = 10
+        self.output = ND
+        self.assertEqual((await self.c.post("/api/chat", json=BODY)).status_code, 502)
+
+    async def test_cancel_during_verification(self):
+        import time
+        self.g.deadline = .03
+        self.runtime.generation.side_effect = lambda: time.sleep(.08) or "gen"
+        self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 504)
+        await self.g.drain()
+        self.assertFalse(hasattr(self, "received"))
+        self.runtime.release.assert_called_once_with(False)
+
+    async def test_blocked_retirement_and_watchdog(self):
+        import threading
+        gate = threading.Event()
+        self.runtime.release.side_effect = lambda uncertain: gate.wait(2)
+        self.g.lane.grace = .05
+        self.output = 500
+        try:
+            self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 500)
+            self.assertEqual((await self.c.get("/health")).status_code, 200)
+            self.assertEqual(self.g.outstanding, 1)
+            self.assertTrue(self.g.slots.locked())
+            await asyncio.sleep(.08)
+            self.assertTrue(self.g.draining)
+            self.assertEqual((await self.c.get("/ready")).status_code, 503)
+        finally:
+            gate.set()
+        with self.assertRaises(RuntimeError):
+            await self.g.drain()
+        self.runtime.release.assert_called_once_with(True)
+        self.assertEqual(self.g.outstanding, 0)
+        self.g.lane.failed = False  # allow test teardown after checking latched failure
+
+    async def test_abandoned_transitions(self):
+        from ollama_ngrok.lifecycle import Runtime
+        from ollama_ngrok.leases import Lease
+        runtime = self.g.runtime = Runtime()
+        for op in (runtime.reserve, runtime.activate):
+            lease = Lease(self.g)
+            runtime.generation = lambda: lease.cancelled.set() or "gen"
+            with self.assertRaises(RuntimeError):
+                await lease.call(op, "gen")
+            self.assertEqual(runtime.active, 0)
+            if op == runtime.reserve:
+                self.assertEqual(runtime.queued, 0)
+                runtime.generation = lambda: "gen"
+                runtime.reserve("gen")
+        self.assertEqual(runtime.queued, 1)
+        runtime.release(queued=True)
+        for queued in [True, False]:
+            with self.assertRaises(RuntimeError):
+                runtime.release(queued=queued)
+        self.assertEqual((runtime.active, runtime.queued), (0, 0))
+
+    async def test_cancel_while_releasing(self):
+        import threading
+        from unittest.mock import AsyncMock
+        gate = threading.Event()
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def delayed_release(uncertain):
+            loop.call_soon_threadsafe(entered.set)
+            gate.wait(2)
+
+        first = True
+        async def receive():
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": b""}
+            await asyncio.Future()
+
+        self.runtime.release.side_effect = delayed_release
+        task = asyncio.create_task(self.g.exchange(
+            dict(headers=[(b"authorization", self.g.auth)], path="/ready", query_string=b""),
+            receive, AsyncMock()))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(self.g.outstanding, 1)
+            self.assertTrue(self.g.slots.locked())
+        finally:
+            gate.set()
+        await self.g.drain()
+        self.assertEqual(self.g.outstanding, 0)
+        self.runtime.release.assert_called_once_with(False)
+
+    async def test_stream_mismatch_never_forwarded(self):
+        for path, frame in [(CHAT, SSE.split(b"\n\n")[0] + b"\n\n"),
+                            ("/api/chat", ND.splitlines(keepends=True)[0])]:
+            for prefix in (b"", frame):
+                self.output = prefix + frame.replace(TAG.encode(), b"other:tag")
+                result = await self.c.post(path, json=BODY)
+                self.assertEqual(result.status_code, 200 if prefix else 502)
+                self.assertTrue(result.content.startswith(prefix))
+                self.assertNotIn(b"other:tag", result.content)
+                self.assertIn(b"error", result.content)
+                await self.g.drain()

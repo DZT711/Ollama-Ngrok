@@ -79,7 +79,7 @@ def load_settings():
 
 
 DEFAULTS = dict(OLLAMA_NUM_PARALLEL=1, OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_MAX_QUEUE=4,
-                APP_CACHE_ENTRIES=256, APP_CONTEXT_START=4096, APP_CONTEXT_MAX=16384)
+                APP_CACHE_ENTRIES=256, APP_GENERATION_MAX=4096, APP_CONTEXT_START=4096, APP_CONTEXT_MAX=16384)
 
 
 def settings(overrides=None, environ=None, dotenv=".env"):
@@ -97,7 +97,7 @@ def settings(overrides=None, environ=None, dotenv=".env"):
     import sys
     bounds = dict(OLLAMA_NUM_PARALLEL=sys.maxsize, OLLAMA_MAX_QUEUE=sys.maxsize,
                   OLLAMA_MAX_LOADED_MODELS=sys.maxsize, APP_CACHE_ENTRIES=sys.maxsize,
-                  APP_CONTEXT_START=2**32-1, APP_CONTEXT_MAX=2**32-1)
+                  APP_GENERATION_MAX=2**31-1, APP_CONTEXT_START=2**32-1, APP_CONTEXT_MAX=2**32-1)
     for k, v in values.items():
         if (k not in bounds or not str(v).isascii() or not str(v).isdigit()
                 or not 1 <= int(v) <= bounds[k]):

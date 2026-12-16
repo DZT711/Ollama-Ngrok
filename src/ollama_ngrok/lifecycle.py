@@ -1,5 +1,6 @@
 """One Linux Ollama child per loopback port and model store, across local kernels."""
 from collections import deque
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import http.client
@@ -14,6 +15,15 @@ import threading
 import time
 
 from .config import binary_path, local_environment, install, settings
+
+
+abandoned = ContextVar("abandoned", default=None)
+
+
+def _check_transition():
+    flag = abandoned.get()
+    if flag is not None and flag.is_set():
+        raise RuntimeError("Request retired")
 
 
 def identity(pid):
@@ -83,17 +93,23 @@ class Runtime:
         with self._guard:
             if self.quarantined or generation != self.generation():
                 raise RuntimeError("Retired runtime")
+            _check_transition()
             self.queued += 1
 
     def activate(self, generation):
         with self._guard:
             if self.quarantined or generation != self.generation():
                 raise RuntimeError("Stale request")
+            _check_transition()
+            if self.queued <= 0:
+                raise RuntimeError("No queued reservation")
             self.queued -= 1
             self.active += 1
 
     def release(self, uncertain=False, *, queued=False):
         with self._guard:
+            if (self.queued if queued else self.active) <= 0:
+                raise RuntimeError("No reservation to release")
             if queued:
                 self.queued -= 1
             else:

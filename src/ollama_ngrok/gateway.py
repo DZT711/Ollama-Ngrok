@@ -12,7 +12,9 @@ import time
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request, Response
-from .protocols import CHAT, GET, FIELDS, decode, frames, validate
+from .budgets import check_budget
+from .leases import Lease, OwnerLane
+from .protocols import bounded_read, CHAT, GET, FIELDS, decode, frames, validate
 
 
 class Exchange(Response):
@@ -46,10 +48,14 @@ class Gateway:
         self.deadline, self.idle, self.max_body = deadline, idle, max_body
         self.hits, self.events = deque(), deque(maxlen=64)
         self.slots = asyncio.Semaphore(concurrency)
+        self.lane = OwnerLane(self)
+        self.frame_limit = 8 << 20
+        self.response_limit = 16 << 20
+        self.metadata_limit = 8 << 20
         self.outstanding = 0
         self.draining = False
         self.client = httpx.AsyncClient(base_url="http://" + self.origin, trust_env=False,
-            timeout=idle, transport=transport, limits=httpx.Limits(max_connections=concurrency))
+            headers={"Accept-Encoding": "identity"}, timeout=idle, transport=transport, limits=httpx.Limits(max_connections=concurrency))
         self.app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
         async def endpoint(request: Request):
@@ -61,24 +67,45 @@ class Gateway:
     async def __call__(self, scope, receive, send):
         await self.app(scope, receive, send)
 
+    async def drain(self):
+        await self.lane.drain()
+
     async def close(self):
         self.draining = True
-        await self.client.aclose()
+        try:
+            await self.drain()
+        finally:
+            self.lane.pool.shutdown(wait=False)
+            await self.client.aclose()
 
-    async def inventory(self):
+    async def metadata(self, tag=None):
+        method, path, args = ("POST", "/api/show", {"json": {"model": tag}}) if tag else (
+            "GET", "/api/tags", {})
+        async with self.client.stream(method, path, **args) as response:
+            response.raise_for_status()
+            result = decode(await bounded_read(response, self.metadata_limit))
+            if tag and result.get("model", tag) != tag:
+                raise ValueError("Unexpected metadata identity")
+            return result
+
+    def verify(self):
         r = self.runtime
-        if (r.generation() != self.generation or r._state["origin"] != self.origin
+        if (self.lane.failed or r.generation() != self.generation or r._state["origin"] != self.origin
                 or r._state["version"] != self.version):
             raise RuntimeError
-        result = await self.client.get("/api/tags")
-        rows = [m for m in result.raise_for_status().json()["models"] if m["name"] in self.allowed]
+
+    async def inventory(self, lease):
+        await lease.call(self.verify)
+        result = await self.metadata()
+        rows = [m for m in result["models"] if m["name"] in self.allowed]
         if len(rows) != len(self.allowed) or {m["name"]: m["digest"] for m in rows} != self.allowed:
             raise RuntimeError
         return rows
 
     async def exchange(self, scope, receive, send):
         path = scope["path"]
-        started = pending = reserved = active = False
+        started = pending = expired = False
+        lease = None
         watcher = upstream = None
         sse = path == CHAT
 
@@ -132,9 +159,10 @@ class Gateway:
                     event = await asyncio.wait_for(receive(), self.idle)
                     if event["type"] == "http.disconnect":
                         return
-                    raw.extend(event.get("body", b""))
-                    if len(raw) > self.max_body:
+                    part = event.get("body", b"")
+                    if len(part) > self.max_body - len(raw):
                         return await reply(413)
+                    raw.extend(part)
                     if not event.get("more_body"):
                         break
                 try:
@@ -146,60 +174,72 @@ class Gateway:
                 except (ValueError, TypeError, RecursionError):
                     return await reply(400)
                 watcher = asyncio.create_task(disconnect(asyncio.current_task()))
-                self.runtime.reserve(self.generation)
-                reserved = True
-                async with self.slots:
-                    self.runtime.activate(self.generation)
-                    active = True
+                lease = Lease(self)
+                await lease.acquire()
+                try:
+                    rows = await self.inventory(lease)
+                except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                    return await reply(503)
+                if path == "/ready":
+                    return await reply(200, dict(instance=self.instance, generation=self.generation,
+                        origin=self.origin, version=self.version, models=self.allowed))
+                if path == "/api/version":
+                    return await reply(200, {"version": self.version})
+                if path == "/api/tags":
+                    return await reply(200, {"models": rows})
+                if path == "/v1/models":
+                    return await reply(200, {"object": "list", "data": [
+                        dict(id=m["name"], object="model", owned_by="ollama",
+                             digest=m["digest"]) for m in rows]})
+                if path == "/capabilities":
+                    out = {}
+                    for tag, digest in self.allowed.items():
+                        meta = await self.metadata(tag)
+                        adapter = await lease.call(self.runtime.adapter)
+                        row = await lease.call(adapter.registry.observe, tag, digest, meta,
+                            self.version, dict(generation=self.generation, suite="gateway",
+                                               settings=self.runtime.settings))
+                        out[tag] = dict(digest=digest, reported=row["reported"])
+                    await self.inventory(lease)
+                    return await reply(200, out)
+                if path != "/api/show":
                     try:
-                        rows = await self.inventory()
-                    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                        meta = await self.metadata(body["model"])
+                    except (ValueError, httpx.HTTPStatusError):
                         return await reply(503)
-                    if path == "/ready":
-                        return await reply(200, dict(instance=self.instance, generation=self.generation,
-                            origin=self.origin, version=self.version, models=self.allowed))
-                    if path == "/api/version":
-                        return await reply(200, {"version": self.version})
-                    if path == "/api/tags":
-                        return await reply(200, {"models": rows})
-                    if path == "/v1/models":
-                        return await reply(200, {"object": "list", "data": [
-                            dict(id=m["name"], object="model", owned_by="ollama",
-                                 digest=m["digest"]) for m in rows]})
-                    if path == "/capabilities":
-                        out = {}
-                        for tag, digest in self.allowed.items():
-                            meta = (await self.client.post("/api/show", json={"model": tag})).raise_for_status()
-                            row = self.runtime.adapter().registry.observe(tag, digest, meta.json(),
-                                self.version, dict(generation=self.generation, suite="gateway",
-                                                   settings=self.runtime.settings))
-                            out[tag] = dict(digest=digest, reported=row["reported"])
-                        await self.inventory()
-                        return await reply(200, out)
-                    pending = path != "/api/show"
-                    stream = pending and body.get("stream", not sse)
-                    async with self.client.stream("POST", path, content=bytes(raw),
-                                                  headers={"content-type": "application/json"}) as upstream:
-                        status = upstream.status_code
-                        if status != 200:
-                            pending = pending and (status >= 500 or status in (408, 499))
-                            return await reply(status if 400 <= status < 600 else 502)
-                        if not stream:
-                            data = await upstream.aread()
-                            result = decode(data)
-                            if (result.get("model", body["model"]) != body["model"] or "error" in result or (pending and not sse and result.get("done") is not True)
-                                    or (sse and not result.get("choices"))):
-                                raise ValueError
-                            pending = False
-                            return await reply(200, data)
-                        async for chunk, done in frames(upstream, sse):
-                            if not started:
-                                await begin(200, b"text/event-stream" if sse else b"application/x-ndjson")
-                            pending = not done
-                            await emit(chunk, not done)
+                    try:
+                        check_budget(body, meta, self.runtime.settings,
+                                     self.runtime.env.get("OLLAMA_CONTEXT_LENGTH"))
+                    except ValueError:
+                        return await reply(400)
+                    await lease.call(self.verify)
+                pending = path != "/api/show"
+                stream = pending and body.get("stream", not sse)
+                async with self.client.stream("POST", path, content=bytes(raw),
+                                              headers={"content-type": "application/json"}) as upstream:
+                    status = upstream.status_code
+                    if status != 200:
+                        pending = pending and (status >= 500 or status in (408, 499))
+                        return await reply(status if 400 <= status < 600 else 502)
+                    if not stream:
+                        data = await bounded_read(upstream, self.response_limit if pending else self.metadata_limit)
+                        result = decode(data)
+                        if (((pending or "model" in result) and result.get("model") != body["model"])
+                                or "error" in result
+                                or (pending and not sse and result.get("done") is not True)
+                                or (sse and not result.get("choices"))):
+                            raise ValueError
+                        pending = False
+                        return await reply(200, data)
+                    async for chunk, done in frames(upstream, sse, body["model"], self.frame_limit):
+                        if not started:
+                            await begin(200, b"text/event-stream" if sse else b"application/x-ndjson")
+                        pending = not done
+                        await emit(chunk, not done)
         except asyncio.CancelledError:
             self.events.append("cancellation requested")
         except (TimeoutError, httpx.TimeoutException):
+            expired = True
             await reply(504)
         except RuntimeError:
             await reply(503)
@@ -210,19 +250,15 @@ class Gateway:
                 watcher.cancel()
             if upstream is not None and upstream.is_closed:
                 self.events.append("upstream response closed")
-            self.outstanding -= 1
-            if reserved:
+            if lease is None:
+                self.outstanding -= 1
+            else:
                 if pending:
                     self.events.extend(["cancellation requested", "backend termination unknown"])
-                if active:
-                    self.runtime.release(pending)
-                else:
-                    self.runtime.release(queued=True)
-                if pending:
-                    if self.runtime._child is None:
-                        self.events.extend(["owner retired", "capacity retired"])
-                elif active:
-                    self.events.append("capacity released")
+                cleanup = lease.finish(pending)
+                # The FIFO worker reconciles late transitions even after ASGI cancellation.
+                if not asyncio.current_task().cancelling() and not pending and not expired:
+                    await asyncio.wait([cleanup], timeout=.01)
 
 
 class Worker:
@@ -249,15 +285,17 @@ class Worker:
             try:
                 await self.server.serve(sockets=[self.socket])
             finally:
-                await self.gateway.close()
-                self.socket.close()
+                try:
+                    await self.gateway.close()
+                finally:
+                    self.socket.close()
         asyncio.run(worker())
 
     def stop(self):
         self.gateway.draining = True
         self.server.should_exit = True
         self.thread.join(self.gateway.deadline + 5)
-        if self.thread.is_alive():
+        if self.thread.is_alive() or self.gateway.lane.failed:
             raise RuntimeError("Gateway still draining")
 
 
@@ -281,6 +319,8 @@ def start_gateway(runtime):
         raise ValueError("Invalid gateway settings or missing model pins") from None
     with runtime._guard:
         previous = getattr(runtime, "_gateway", None)
+        if previous and previous.gateway.lane.failed:
+            raise RuntimeError("Inspect failed cleanup before replacing the runtime")
         if previous and previous.thread.is_alive():
             g = previous.gateway
             if (g.generation != runtime.generation() or g.draining or previous.port != port
