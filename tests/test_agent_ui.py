@@ -155,3 +155,17 @@ class ManagedPanel(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.01)
         self.assertFalse(self.sessions)
         self.assertIn("JSON object schema", self.visible())
+
+    async def test_replacement_during_old_turn(self):
+        old = self.controls
+        old["Task"].value = "wait"
+        old["Run"].click()
+        await self.until(lambda: self.sessions)
+        self.open()
+        self.controls["Task"].value = "new"
+        self.controls["Run"].click()
+        await self.until(lambda: "&lt;img" in self.visible())
+        self.assertTrue(old["Run"].disabled)
+        self.assertFalse(self.controls["Run"].disabled)
+        self.assertNotIn("Stopped", self.visible())
+        self.assertEqual(len(self.sessions), 2)

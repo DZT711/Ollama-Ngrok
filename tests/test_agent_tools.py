@@ -134,3 +134,29 @@ class ManagedTools(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 ToolRegistry(files)
+
+    def test_only_snapshot_keys_resolve_even_with_symlink_and_environment(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            private = Path(tmp, ".env")
+            private.write_text("synthetic data")
+            alias = Path(tmp, "alias")
+            alias.symlink_to(private)
+            with patch("builtins.open") as opened, patch("pathlib.Path.open") as path_open:
+                for name in (
+                    str(private),
+                    str(alias),
+                    ".env",
+                    "alias",
+                    "../.env",
+                    "~/.ssh/config",
+                    "notes/../.env",
+                    "notes%2Fa.txt",
+                    "notes\\a.txt",
+                ):
+                    with self.subTest(name=name), self.assertRaises(PermissionError):
+                        self.execute(call("read_file", path=name))
+                opened.assert_not_called()
+                path_open.assert_not_called()

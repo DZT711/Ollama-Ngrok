@@ -189,7 +189,7 @@ class ManagedSession:
         self._cancel.set()
 
     def _check(self):
-        if self._cancel.is_set():
+        if (abandoned.get() or self._cancel).is_set():
             raise InterruptedError("Managed turn interrupted")
         if monotonic() >= self._deadline:
             raise TimeoutError("Managed deadline")
@@ -214,7 +214,6 @@ class ManagedSession:
             self._busy.release()
             raise RuntimeError("Prior backend call is draining")
         self._start = monotonic()
-        self._cancel.clear()
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="managed-io")
         try:
             if prompt is None:
@@ -251,13 +250,18 @@ class ManagedSession:
                 raise
         finally:
             self._pool.shutdown(wait=False, cancel_futures=True)
+            # Stop can arrive before a scheduled worker starts. Consume it only
+            # after this invocation. Late I/O and reads retain the old event.
+            self._cancel = threading.Event()
             self._busy.release()
 
     def _io(self, fn, *args):
         # Cancellation abandons the result. Only the worker closes the response and
         # releases its adapter lease. Never start another call until that completes.
+        flag = self._cancel
+
         def work():
-            token = abandoned.set(self._cancel)
+            token = abandoned.set(flag)
             config = managed_settings.set(self._settings)
             try:
                 self._check()
@@ -408,7 +412,13 @@ class ManagedSession:
             if key in signatures or key in turn.seen:
                 raise RuntimeError("Repeated call without progress")
             signatures.add(key)
-        results = self._tools.execute(calls, self._cancel, self._deadline)
+        try:
+            results = self._tools.execute(calls, self._cancel, self._deadline)
+        except (InterruptedError, TimeoutError, MemoryError):
+            # A cancelled batch may already have run some or all reads. Keep
+            # their fingerprints without publishing partial results on Resume.
+            turn.seen.update(signatures)
+            raise
         turn.ids.update(ids)
         turn.seen.update(signatures)
         return results

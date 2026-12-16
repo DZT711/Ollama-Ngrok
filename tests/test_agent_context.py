@@ -76,3 +76,21 @@ class ManagedContext(unittest.TestCase):
                 fit([message("user", "hello")], [], start=limits[0], ceiling=limits[1], output=limits[2])
         with self.assertRaises(ValueError):
             fit([message("user", "a" * 2000)], [], start=512, ceiling=4096, output=256, pressure=True)
+
+    def test_marked_constraints_survive_projection(self):
+        for label in ("Constraint", "Constraints", "Approved decision", "Goal", "Decision"):
+            mark = label + ": keep the approved scope"
+            history = [
+                message("user", "goal"),
+                message("assistant", "x" * 3000 + "\n" + mark + "\n" + "y" * 3000),
+                message("user", "next"),
+                message("assistant", "recent result"),
+                message("user", "now"),
+            ]
+            saved = deepcopy(history)
+            for size in (768, 1024, 1536):
+                projected, window, estimate = fit(history, [], start=size, ceiling=size, output=128)
+                self.assertIn(mark, projected[1]["content"])
+                self.assertEqual(projected[-3:], history[-3:])
+                self.assertLessEqual(estimate + 128, window)
+                self.assertEqual(history, saved)

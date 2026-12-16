@@ -276,10 +276,27 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.c.post("/api/chat", json=BODY)).status_code, 502)
 
     async def test_cancel_during_verification(self):
-        import time
-        self.g.deadline = .03
-        self.runtime.generation.side_effect = lambda: time.sleep(.08) or "gen"
-        self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 504)
+        import threading
+        # Observe the verification phase before triggering the real timeout.
+        # A 30 ms deadline can expire while a loaded runner is still activating.
+        gate = threading.Event()
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def blocked_generation():
+            loop.call_soon_threadsafe(entered.set)
+            gate.wait(3)
+            return "gen"
+
+        self.g.deadline = 1
+        self.runtime.generation.side_effect = blocked_generation
+        request = asyncio.create_task(self.c.post(CHAT, json=BODY))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            self.assertEqual((await request).status_code, 504)
+            self.runtime.release.assert_not_called()
+        finally:
+            gate.set()
         await self.g.drain()
         self.assertFalse(hasattr(self, "received"))
         self.runtime.release.assert_called_once_with(False)

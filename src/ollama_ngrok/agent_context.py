@@ -26,7 +26,9 @@ def _summary(block):
         for m in (block if shortened else block[:-1])
         if m["role"] == "assistant"
         for line in (m.get("content") or "").splitlines()
-        if line.lstrip().casefold().startswith(("goal:", "decision:"))
+        if line.lstrip().casefold().startswith(
+            ("goal:", "decision:", "approved decision:", "constraint:", "constraints:")
+        )
     ]
     if shortened:
         text = text[:192] + "\n[…]\n" + text[-192:]
