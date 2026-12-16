@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --require-hashes --only-binary=:all: -r requirements-gateway.lock
+      - run: 'python -m pip install --require-hashes --only-binary=:all: -r requirements-gateway.lock'
       - run: python -m pip install -r tests/requirements.txt
       - run: python scripts/build_notebook.py --check
       - run: python scripts/scan.py
