@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 SHA = "https://github.com/DZT711/Ollama-Ngrok/commit/a6486b6722542ef5c6b7b5a37cec93ced0610da8".rsplit("/", 1)[1]
-CHECKPOINT = 18
-LOCAL_SHA = "local git:83bcdcdc3a5f173f5fe1d11fc3ef02e104a2810d".split(":")[1]
+CHECKPOINT = 24
+LOCAL_SHA = "local git:a92e53ff91be74d02178b034cd11eddf88abf068".split(":")[1]
 PILOT_RULES = {1, 4, 5, 12}
 CASES = [
     ("ngrok public forwarding", {5}),
@@ -41,15 +41,15 @@ def applicability(r):
     # Historical evaluation at the pinned checkout. Only reviewed scopes are recognized.
     if r.get("Applicability") not in {
         "Approved P0–P4 roadmap", "Every project task", "Every memory operation",
-        "P0.1 local runtime", "P0.2 local runtime", "P0.3 local runtime", "Inventory discrepancy troubleshooting only",
+        "P0.1 local runtime", "P0.2 local runtime", "P0.4 local runtime", "Inventory discrepancy troubleshooting only",
     }:
         return "unknown"
-    expected = LOCAL_SHA if r["Topic Key"] == "state.p03" else SHA
+    expected = LOCAL_SHA if r["Topic Key"] == "state.p04" else SHA
     if (r["Milestone"] not in {"P0", "P0.1", "Cross-cutting"}
             or r.get("Branch") not in {None, "", "implementation/p0.1-runtime"}
             or r.get("Git SHA") not in {None, "", expected}):
         return "outside"
-    if r["Applicability"] in {"P0.1 local runtime", "P0.2 local runtime", "P0.3 local runtime"} and r["Evidence"] == "VERIFIED":
+    if r["Applicability"] in {"P0.1 local runtime", "P0.2 local runtime", "P0.4 local runtime"} and r["Evidence"] == "VERIFIED":
         if r.get("Git SHA") != expected or not r.get("Branch"):
             return "unknown"
     return "matched"
@@ -133,12 +133,19 @@ def main(data):
     assert len({r["url"] for r in rows.values()}) == len(rows)
     assert len({(r["Topic Key"], r["Revision"]) for r in rows.values()}) == len(rows)
     state = rows[CHECKPOINT]
-    assert state["Topic Key"] == "state.p03" and state["Revision"] == 1
+    assert state["Topic Key"] == "state.p04" and state["Revision"] == 1
     assert rows[16]["Lifecycle"] == "Superseded"
     assert rows[17]["Topic Key"] == "state.p02" and rows[17]["Lifecycle"] == "Superseded"
-    assert rows[17]["url"] in json.loads(state["Supersedes"])
+    assert rows[18]["Topic Key"] == "state.p03" and rows[18]["Lifecycle"] == "Superseded"
+    assert rows[18]["url"] in json.loads(state["Supersedes"])
+    assert rows[17]["url"] in json.loads(rows[18]["Supersedes"])
+    assert rows[23]["url"] in json.loads(state["Related memories"])
+    assert rows[23]["Lifecycle"] == "Active" and "49857800905" in rows[23]["Evidence references"]
+    for i in (20, 21, 22):
+        assert rows[i]["Lifecycle"] == "Superseded"
+        assert rows[i]["url"] in json.loads(rows[i+1]["Supersedes"])
     assert rows[16]["url"] in json.loads(rows[17]["Supersedes"])
-    assert "49785087773" in state["Evidence references"]
+    assert "49785087773" in rows[18]["Evidence references"]
     assert rows[16]["Topic Key"] == rows[2]["Topic Key"] == "state.p01"
     assert rows[16]["Revision"] == 2 and state["Git SHA"] == LOCAL_SHA
     assert rows[2]["Lifecycle"] == "Superseded"
