@@ -19,3 +19,11 @@ models/
 dist/
 build/
 *.egg-info/
+
+# Local agent integrations. Canonical project skills live under .agents/skills/.
+/.continue/
+/.kiro/
+/.minimax/
+/.roo/
+/.tabnine/
+/.vibe/
