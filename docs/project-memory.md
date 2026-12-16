@@ -10,7 +10,7 @@ Select the Main workspace connection. Use Notion MCP query_data_sources in view 
 
 Route by module and symptom. Lifecycle covers locks, startup and ownership. Server covers deployment. Playground covers catalogue and inventory. Evaluation covers test scope. Policy and Memory cover binding rules. Start with five supporting summaries, depth two, eight unique dependencies and 6,000 characters of assembled summaries. Paginate mandatory rules, decisions and checkpoints to exhaustion before ranking. Unknown applicability requires validation. See the acceptance corrections in the protocol for quota recovery. See the protocol for overflow and authority checks.
 
-The implementation checkpoint is [P0.1](p0.1-verification.md) at local runtime commit 96a0009 (16 supersedes 2). Check HEAD and [the plan](implementation-plan.md) before relying on it. Corrections await owner review. Hosted checks apply only to a6486b6. No P0.2 or push authorization. Edit [shared modules](../src/ollama_ngrok/), regenerate [Playground](../agent-ready-ollama.ipynb), [Server](../agent-server.ipynb) and [legacy manager](../ollamaNgrokDemo.ipynb). Validate JSON and compile all changed cells, use offline mocks and separately qualify live frontends.
+[Checkpoint 17](https://app.notion.com/p/438fb68a9070814a9465d4f336069631) supersedes 16 on 16 December 2026. The [P0.1 local gate](p0.1-verification.md) passed at 3571fe9. P0.2 at local 628f63a awaits owner review before P0.3. Hosted results previously checked cover a6486b6 only. Memory Phase 1 and lightweight Phase 2 accepted. Keep independent unseen evaluation open. Check HEAD and [the plan](implementation-plan.md). No push authorization. Edit [shared modules](../src/ollama_ngrok/), regenerate [Playground](../agent-ready-ollama.ipynb), [Server](../agent-server.ipynb) and [legacy manager](../ollamaNgrokDemo.ipynb). Validate JSON and compile all changed cells, use offline mocks and separately qualify live frontends.
 
 ## Migration inventory
 
@@ -40,4 +40,4 @@ The original inventory incident is within the Master plan review section. The se
 
 ## Pending Notion sync
 
-If blocked, use local evidence and mark missing scope. Queue only authorized unresolved writes as UTC date | topic key / ID | operation | evidence pointer | blocker | next verification. Reconcile against latest edits and read back before clearing. No pending items after checkpoint 16.
+If blocked, use local evidence and mark missing scope. Queue only authorized unresolved writes as UTC date | topic key / ID | operation | evidence pointer | blocker | next verification. Reconcile against latest edits and read back before clearing. No pending items after checkpoint 17.

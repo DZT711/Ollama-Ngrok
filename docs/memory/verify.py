@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 SHA = "https://github.com/DZT711/Ollama-Ngrok/commit/a6486b6722542ef5c6b7b5a37cec93ced0610da8".rsplit("/", 1)[1]
-CHECKPOINT = 16
-LOCAL_SHA = "local git:96a000904a1dc1f3579ea7501174d45b24eb225e".split(":")[1]
+CHECKPOINT = 17
+LOCAL_SHA = "local git:628f63ae100387b04a7d6736570ae4156080a86d".split(":")[1]
 PILOT_RULES = {1, 4, 5, 12}
 CASES = [
     ("ngrok public forwarding", {5}),
@@ -41,15 +41,15 @@ def applicability(r):
     # Historical evaluation at the pinned checkout. Only reviewed scopes are recognized.
     if r.get("Applicability") not in {
         "Approved P0–P4 roadmap", "Every project task", "Every memory operation",
-        "P0.1 local runtime", "Inventory discrepancy troubleshooting only",
+        "P0.1 local runtime", "P0.2 local runtime", "Inventory discrepancy troubleshooting only",
     }:
         return "unknown"
-    expected = LOCAL_SHA if r["Topic Key"] == "state.p01" else SHA
-    if (r["Milestone"] not in {"P0.1", "Cross-cutting"}
+    expected = LOCAL_SHA if r["Topic Key"] == "state.p02" else SHA
+    if (r["Milestone"] not in {"P0", "P0.1", "Cross-cutting"}
             or r.get("Branch") not in {None, "", "implementation/p0.1-runtime"}
             or r.get("Git SHA") not in {None, "", expected}):
         return "outside"
-    if r["Applicability"] == "P0.1 local runtime" and r["Evidence"] == "VERIFIED":
+    if r["Applicability"] in {"P0.1 local runtime", "P0.2 local runtime"} and r["Evidence"] == "VERIFIED":
         if r.get("Git SHA") != expected or not r.get("Branch"):
             return "unknown"
     return "matched"
@@ -133,10 +133,13 @@ def main(data):
     assert len({r["url"] for r in rows.values()}) == len(rows)
     assert len({(r["Topic Key"], r["Revision"]) for r in rows.values()}) == len(rows)
     state = rows[CHECKPOINT]
-    assert state["Topic Key"] == rows[2]["Topic Key"] == "state.p01"
-    assert state["Revision"] == 2 and state["Git SHA"] == LOCAL_SHA
+    assert state["Topic Key"] == "state.p02" and state["Revision"] == 1
+    assert rows[16]["Lifecycle"] == "Superseded"
+    assert rows[16]["url"] in json.loads(state["Supersedes"])
+    assert rows[16]["Topic Key"] == rows[2]["Topic Key"] == "state.p01"
+    assert rows[16]["Revision"] == 2 and state["Git SHA"] == LOCAL_SHA
     assert rows[2]["Lifecycle"] == "Superseded"
-    assert rows[2]["url"] in json.loads(state["Supersedes"])
+    assert rows[2]["url"] in json.loads(rows[16]["Supersedes"])
     assert 2 not in retrieve(rows, "checkpoint")[0]
     assert rows[10]["Lifecycle"] == "Superseded"
     assert rows[10]["url"] in json.loads(rows[15]["Supersedes"])
