@@ -1,5 +1,6 @@
 """One Linux Ollama child per loopback port and model store, across local kernels."""
 from collections import deque
+from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl
 import hashlib
@@ -17,6 +18,7 @@ import time
 from .config import binary_path, local_environment, install, settings
 
 
+managed_inventory = ContextVar("managed_inventory", default=None)
 managed_settings = ContextVar("managed_settings", default=None)
 abandoned = ContextVar("abandoned", default=None)
 
@@ -67,6 +69,8 @@ class Runtime:
         self._stopping = False
 
         self.active = self.queued = 0
+        self._inventory_revision = 0
+        self._mutating = False
         self.quarantined = False
         self._adapter = None
         self._portable_registry = None
@@ -97,17 +101,47 @@ class Runtime:
             _check_transition()
             self.queued += 1
 
-    def activate(self, generation):
+    def inventory_revision(self):
+        with self._guard:
+            if self._mutating:
+                raise RuntimeError("Model inventory is changing")
+            return self._inventory_revision
+
+    @contextmanager
+    def model_mutation(self):
+        """Hold the same exclusive lease for notebook CLI pulls and removals."""
+        generation = self.generation()
+        self.reserve(generation)
+        try:
+            self.activate(generation, mutation=True)
+        except BaseException:
+            self.release(queued=True)
+            raise
+        try:
+            yield
+        finally:
+            self.release()
+
+    def activate(self, generation, *, mutation=False):
         with self._guard:
             if self.quarantined or generation != self.generation():
                 raise RuntimeError("Stale request")
             _check_transition()
             expected = managed_settings.get()
-            if expected is not None and (expected != self.settings or
-                                         self.active >= self.settings["OLLAMA_NUM_PARALLEL"]):
-                raise RuntimeError("Managed request busy or settings changed")
+            if expected is not None and expected != self.settings:
+                raise RuntimeError("Managed settings changed")
+            if self._mutating or (mutation and self.active):
+                raise RuntimeError("Model mutation requires exclusive access")
+            if self.active >= self.settings["OLLAMA_NUM_PARALLEL"]:
+                raise RuntimeError("Runtime busy")
+            revision = managed_inventory.get()
+            if revision is not None and revision != self._inventory_revision:
+                raise RuntimeError("Inventory changed since model inspection")
             if self.queued <= 0:
                 raise RuntimeError("No queued reservation")
+            if mutation:
+                self._mutating = True
+                self._inventory_revision += 1
             self.queued -= 1
             self.active += 1
 
@@ -119,6 +153,7 @@ class Runtime:
                 self.queued -= 1
             else:
                 self.active -= 1
+                self._mutating = False  # A mutation is always the only active lease.
             self.quarantined |= uncertain
             if self.quarantined and not (self.active or self.queued):
                 self._log("uncertain completion, retiring owner")

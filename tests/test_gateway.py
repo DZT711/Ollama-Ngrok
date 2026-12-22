@@ -406,3 +406,45 @@ class Routes(unittest.IsolatedAsyncioTestCase):
             reply = await self.c.post(path, content=raw)
             self.assertEqual(reply.content,result)
             self.assertEqual(self.received_raw,raw)
+
+    async def test_gateway_and_managed_share_capacity_in_both_orders(self):
+        from ollama_ngrok.lifecycle import Runtime, managed_settings
+        owner = self.g.runtime = Runtime()
+        owner.generation = lambda: "gen"
+        owner._state = self.runtime._state
+        owner.env.update(self.runtime.env)
+        owner.settings.update(self.runtime.settings)
+        token = managed_settings.set(owner.settings)
+        try:
+            owner.reserve("gen")
+            owner.activate("gen")
+        finally:
+            managed_settings.reset(token)
+        try:
+            self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 503)
+            await self.g.drain()
+            self.assertEqual((owner.active, owner.queued), (1, 0))
+        finally:
+            owner.release()
+        blocked = []
+        async def during_gateway(request):
+            token = managed_settings.set(owner.settings)
+            owner.reserve("gen")
+            try:
+                owner.activate("gen")
+            except RuntimeError:
+                owner.release(queued=True)
+                blocked.append(True)
+            else:
+                blocked.append(False)
+                owner.release()
+            finally:
+                managed_settings.reset(token)
+            return await self.reply(request)
+        await self.g.client.aclose()
+        self.g.client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(during_gateway))
+        self.assertEqual((await self.c.post(CHAT, json=BODY)).status_code, 200)
+        await self.g.drain()
+        self.assertTrue(blocked and all(blocked))
+        self.assertEqual(self.received, BODY)
+        self.assertEqual((owner.active, owner.queued), (0, 0))

@@ -129,7 +129,7 @@ class Ollama:
         inference = action in ("chat", "generate")
         self.runtime.reserve(self.generation)
         try:
-            self.runtime.activate(self.generation)
+            self.runtime.activate(self.generation, mutation=action in ("pull", "delete"))
         except BaseException:
             self.runtime.release(queued=True)
             raise

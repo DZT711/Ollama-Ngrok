@@ -45,6 +45,10 @@ def _invalid_constant(value):
     raise ValueError
 
 
+class ToolExecutionError(RuntimeError):
+    """A tool may already have run. Never retry as a schema correction."""
+
+
 class ToolRegistry:
     """A private snapshot of explicitly shared text, never a handle to the host."""
 
@@ -116,7 +120,10 @@ class ToolRegistry:
 
     def _run(self, name, args):
         if name == "calculator":
-            return _OPERATIONS[args["op"]](args["a"], args["b"])
+            result = _OPERATIONS[args["op"]](args["a"], args["b"])
+            if not math.isfinite(result):
+                raise ArithmeticError("Non-finite result")
+            return result
         if name == "time":
             return datetime.now(timezone.utc).isoformat()
         if name == "diagnostics":
@@ -175,6 +182,12 @@ class ToolRegistry:
                     job.result()
             remaining()
             return [job.result() for job in jobs]
+        except (InterruptedError, TimeoutError, MemoryError):
+            raise
+        except Exception:
+            # Even a ValueError here can follow a successful sibling read.
+            # Only validation before submitting the batch may prompt correction.
+            raise ToolExecutionError("Managed tool execution failed") from None
         finally:
             # Running reads may finish privately. Never publish a partial batch.
             pool.shutdown(wait=False, cancel_futures=True)

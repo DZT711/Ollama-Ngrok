@@ -43,11 +43,14 @@ class Exports(unittest.TestCase):
                  if c['cell_type']=='code']
         from ollama_ngrok.backend import Ollama
         ns = {'Ollama': Ollama, '_runtime': Mock(port=11434, settings={'APP_CACHE_ENTRIES': 2}), 'run': Mock(), 're': __import__('re')}
+        from contextlib import nullcontext
+        ns["_runtime"].model_mutation.return_value = nullcontext()
         ns["_runtime"].adapter.return_value = Ollama(ns["_runtime"])
         setup, pull = cells[3].split('LATEST_LLAMA_MODEL =', 1)
         exec(setup, ns)
         ns['library_models'] = lambda: ('llama2', 'llama3.2', 'llama3.10', 'unrelated')
         exec('LATEST_LLAMA_MODEL ='+pull, ns)
+        ns['_runtime'].model_mutation.assert_called_once_with()
         self.assertEqual(ns['run'].call_args.args[0][1:], ['pull', 'llama3.10'])
         exec(cells[4].split('def open_model_catalogue')[0], ns)
         with unittest.mock.patch('ollama_ngrok.backend.urlopen') as send:
@@ -69,6 +72,7 @@ class Exports(unittest.TestCase):
         self.assertEqual(len(cells[2:]), 7)
         for cell in cells[2:]:
             s = ''.join(cell['source'])
+            self.assertEqual(s.count('@_runtime.model_mutation()'), 2)
             for command in ('stop ngrok', 'stop server', 'def pull_model', 'def delete_model',
                             'def process_command', '_runtime.require_owner()'):
                 self.assertIn(command, s, command)

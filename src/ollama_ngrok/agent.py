@@ -10,8 +10,8 @@ import threading
 from time import monotonic
 
 from .agent_context import fit
-from .agent_tools import ToolRegistry
-from .lifecycle import abandoned, managed_settings
+from .agent_tools import ToolExecutionError, ToolRegistry
+from .lifecycle import abandoned, managed_inventory, managed_settings
 from .resources import hardware
 
 
@@ -242,11 +242,12 @@ class ManagedSession:
                 raise
             except Exception as exc:
                 category = {
+                    ToolExecutionError: "tool execution",
                     PermissionError: "permission",
                     ValueError: "validation",
                     RuntimeError: "ownership or limit",
                 }.get(type(exc), "backend")
-                self._event("failed", category=category)
+                self._event("failed", category=category, calls=turn.calls)
                 raise
         finally:
             self._pool.shutdown(wait=False, cancel_futures=True)
@@ -287,11 +288,12 @@ class ManagedSession:
             raise RuntimeError("Session owner changed")
         pressure = _pressure(hardware())
         self._check()
+        revision = self._runtime.inventory_revision()
         row = self._backend.inspect(self._tag, options=self._options, suite="managed-v1")
-        return pressure, row
+        return pressure, row, revision
 
     def _request(self, turn):
-        pressure, row = self._io(self._inspect)
+        pressure, row, self._revision = self._io(self._inspect)
         identity = (row["digest"], row["template_hash"])
         if self._identity is not None and self._identity != identity:
             raise RuntimeError("Session model changed")
@@ -348,7 +350,17 @@ class ManagedSession:
         )
 
     def _read(self, payload):
-        with self._backend.infer(payload, timeout=max(0.001, self._deadline - monotonic())) as response:
+        # Compare the pre-inspection revision atomically with lease activation.
+        token = managed_inventory.set(self._revision)
+        try:
+            digests = [m["digest"] for m in self._backend.models() if m["name"] == self._tag]
+            if digests != [self._identity[0]]:
+                raise RuntimeError("Selected model no longer matches inspection")
+            self._check()
+            response = self._backend.infer(payload, timeout=max(0.001, self._deadline - monotonic()))
+        finally:
+            managed_inventory.reset(token)
+        with response:
             raw = response.read((1 << 20) + 1)
             if len(raw) > 1 << 20:
                 raise ValueError("Managed response too large")
@@ -414,7 +426,7 @@ class ManagedSession:
             signatures.add(key)
         try:
             results = self._tools.execute(calls, self._cancel, self._deadline)
-        except (InterruptedError, TimeoutError, MemoryError):
+        except (InterruptedError, TimeoutError, MemoryError, ToolExecutionError):
             # A cancelled batch may already have run some or all reads. Keep
             # their fingerprints without publishing partial results on Resume.
             turn.seen.update(signatures)

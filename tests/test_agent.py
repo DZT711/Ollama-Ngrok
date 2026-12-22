@@ -36,6 +36,7 @@ class Sessions(unittest.TestCase):
             digest="abc", template_hash="t", reported=["tools"], native_context=8192, tested_context=None
         )
         self.backend.inspect = lambda *a, **k: self.row.copy()
+        self.backend.models = lambda: [{"name": TAG, "digest": self.row["digest"]}]
         self.requests, self.outputs = [], []
 
         def transport(request, timeout):
@@ -275,7 +276,7 @@ class Sessions(unittest.TestCase):
         self.assertEqual([m["tool_call_id"] for m in s.history if m["role"] == "tool"], ["a", "new"])
 
     def test_adapter_inventory_and_metadata_end_to_end(self):
-        del self.backend.inspect
+        del self.backend.inspect, self.backend.models
         calls = []
 
         def serve(req, timeout):
@@ -300,11 +301,13 @@ class Sessions(unittest.TestCase):
             s = self.run_session()
             self.assertEqual(s.turn("probe"), "ok")
             self.assertEqual(self.backend.registry.rows[TAG]["digest"], "abc")
-            self.assertEqual(calls, ["/api/tags", "/api/show", "/api/tags", "/api/version", "/api/chat"])
+            self.assertEqual(
+                calls, ["/api/tags", "/api/show", "/api/tags", "/api/version", "/api/tags", "/api/chat"]
+            )
             self.owner.settings["APP_CONTEXT_MAX"] = 5000
             with self.assertRaises(RuntimeError):
                 s.turn("changed")
-            self.assertEqual(len(calls), 5)
+            self.assertEqual(len(calls), 6)
 
     def test_growth_only_with_evidence_and_memory_headroom(self):
         self.row["tested_context"] = 8192
@@ -377,3 +380,115 @@ class Sessions(unittest.TestCase):
         self.assertLessEqual(s._deadline - s._start, first_remaining + 0.001)
         self.assertFalse(s.resumable)
         self.assertEqual(len(self.requests), 2)
+
+    def test_managed_first_blocks_ordinary_and_model_changes(self):
+        from contextvars import Context
+
+        for action in ("chat", "generate", "pull", "delete"):
+            with self.subTest(action=action):
+
+                def while_active():
+                    with self.assertRaises(RuntimeError):
+                        with Context().run(self.backend.open, action, {"model": TAG}):
+                            pass
+                    self.assertEqual((self.owner.active, self.owner.queued), (1, 0))
+                    return answer(text="ok")
+
+                s = self.run_session(while_active, answer(text="unexpected"))
+                self.assertEqual(s.turn("go"), "ok")
+                self.assertEqual((self.owner.active, self.owner.queued), (0, 0))
+
+    def test_same_tag_mutated_after_inspection(self):
+        from ollama_ngrok.agent_context import fit
+
+        def replace_model(*args, **kwargs):
+            with self.backend.open("pull", {"model": TAG}) as response:
+                response.read()
+                self.row["digest"] = "replacement"
+            return fit(*args, **kwargs)
+
+        s = self.run_session({"status": "success"}, answer(text="wrong digest"))
+        with patch("ollama_ngrok.agent.fit", side_effect=replace_model):
+            with self.assertRaises(RuntimeError):
+                s.turn("private")
+        self.assertEqual(self.requests, [{"model": TAG}])
+        self.assertFalse(s.history)
+
+    def test_parallel_arithmetic_overflow_never_replays_success(self):
+        read = call(key="alpha")
+        overflow = call("calculator", "bad", a=10**12, op="/", b=1e-320)
+        s = self.run_session(answer(read, overflow), answer(read), answer(text="unexpected"))
+        with patch.object(s._tools, "_run", wraps=s._tools._run) as run:
+            with self.assertRaisesRegex(RuntimeError, "execution"):
+                s.turn("compute")
+        self.assertEqual(sum(c.args[0] == "lookup" for c in run.call_args_list), 1)
+        self.assertEqual(len(self.requests), 1)
+        self.assertFalse(s.history or s.resumable)
+        self.assertNotIn("schema correction", [e["phase"] for e in s.events])
+        self.assertEqual(s.events[-1]["calls"], 2)
+        self.assertEqual(s.events[-1]["category"], "tool execution")
+
+    def test_admission_with_ordinary_adapter_first(self):
+        for action in ("chat", "generate"):
+            s = self.run_session(answer(text="ordinary"), answer(text="should not run"))
+            with self.backend.infer({"model": TAG}, action=action) as ordinary:
+                with self.assertRaises(RuntimeError):
+                    s.turn("managed")
+                self.assertEqual((self.owner.active, self.owner.queued), (1, 0))
+                ordinary.read()
+            self.assertEqual((self.owner.active, self.owner.queued), (0, 0))
+
+    def test_mutation_exclusive_even_with_spare_capacity(self):
+        self.owner.settings["OLLAMA_NUM_PARALLEL"] = 2
+        before = self.owner.inventory_revision()
+        with self.owner.model_mutation():
+            with self.assertRaises(RuntimeError):
+                self.backend.infer({"model": TAG})
+            with self.assertRaises(RuntimeError):
+                self.owner.stop()
+            with self.assertRaises(RuntimeError):
+                self.owner.inventory_revision()
+            self.assertEqual((self.owner.active, self.owner.queued), (1, 0))
+        self.assertGreater(self.owner.inventory_revision(), before)
+        self.outputs = [answer(text="first"), answer(text="second")]
+        with self.backend.infer({"model": TAG}) as first:
+            with self.assertRaises(RuntimeError):
+                self.backend.open("delete", {"model": TAG}, "DELETE")
+            with self.backend.infer({"model": TAG}) as second:
+                self.assertEqual(self.owner.active, 2)
+                with self.assertRaises(RuntimeError):
+                    self.backend.infer({"model": TAG})
+                second.read()
+            first.read()
+
+    def test_last_inventory_sample_rejects_retargeted_tag(self):
+        self.backend.models = lambda: [{"name": TAG, "digest": "changed"}]
+        with self.assertRaises(RuntimeError):
+            self.run_session(answer(text="wrong")).turn("private")
+        self.assertFalse(self.requests)
+
+    def test_post_dispatch_value_error_is_not_schema_correction(self):
+        s = self.run_session(answer(call(key="alpha")), answer(text="unsafe retry"))
+        with patch.object(s._tools, "_run", side_effect=ValueError("private detail")):
+            with self.assertRaisesRegex(RuntimeError, "execution"):
+                s.turn("test")
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn("private detail", str(s.events))
+
+    def test_mutation_after_last_sample_rejected_at_activation(self):
+        from contextvars import Context
+
+        def sample():
+            snapshot = [{"name": TAG, "digest": "abc"}]
+
+            def mutate():
+                with self.owner.model_mutation():
+                    self.row["digest"] = "changed"
+
+            Context().run(mutate)
+            return snapshot
+
+        self.backend.models = sample
+        with self.assertRaisesRegex(RuntimeError, "Inventory changed"):
+            self.run_session(answer(text="wrong")).turn("private")
+        self.assertFalse(self.requests)
