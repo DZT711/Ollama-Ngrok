@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 SHA = "https://github.com/DZT711/Ollama-Ngrok/commit/a6486b6722542ef5c6b7b5a37cec93ced0610da8".rsplit("/", 1)[1]
-CHECKPOINT = 24
-LOCAL_SHA = "local git:a92e53ff91be74d02178b034cd11eddf88abf068".split(":")[1]
+CHECKPOINT = 28
+LOCAL_SHA = "local git:0fdedf156ce94efe2a8d2bd830138cf263d9f6f7".split(":")[1]
 PILOT_RULES = {1, 4, 5, 12}
 CASES = [
     ("ngrok public forwarding", {5}),
@@ -133,11 +133,20 @@ def main(data):
     assert len({r["url"] for r in rows.values()}) == len(rows)
     assert len({(r["Topic Key"], r["Revision"]) for r in rows.values()}) == len(rows)
     state = rows[CHECKPOINT]
-    assert state["Topic Key"] == "state.p04" and state["Revision"] == 1
+    assert state["Topic Key"] == "state.p04" and state["Revision"] == 2
     assert rows[16]["Lifecycle"] == "Superseded"
     assert rows[17]["Topic Key"] == "state.p02" and rows[17]["Lifecycle"] == "Superseded"
     assert rows[18]["Topic Key"] == "state.p03" and rows[18]["Lifecycle"] == "Superseded"
-    assert rows[18]["url"] in json.loads(state["Supersedes"])
+    assert rows[18]["url"] in json.loads(rows[24]["Supersedes"])
+    for old, new in ((24, CHECKPOINT), (25, 27)):
+        assert rows[old]["Lifecycle"] == "Superseded"
+        assert rows[new]["Lifecycle"] == "Active"
+        assert rows[old]["url"] in json.loads(rows[new]["Supersedes"])
+        assert rows[new]["Topic Key"] == rows[old]["Topic Key"]
+        assert rows[new]["Revision"] == rows[old]["Revision"] + 1
+        assert rows[new]["Git SHA"] == LOCAL_SHA
+        assert "49862863705" in rows[new]["Evidence references"]
+    assert rows[27]["url"] in json.loads(state["Related memories"])
     assert rows[17]["url"] in json.loads(rows[18]["Supersedes"])
     assert rows[23]["url"] in json.loads(state["Related memories"])
     assert rows[23]["Lifecycle"] == "Active" and "49857800905" in rows[23]["Evidence references"]
