@@ -42,7 +42,7 @@ class Evidence(unittest.TestCase):
                     source="live",
                     trial=trial,
                 )
-        self.assertFalse(r.missing("basic"))
+        self.assertEqual(set(r.missing("basic")), BASIC)
         self.assertTrue(r.missing("agent"))
         r.add("model", "T01", "FAIL", {}, source="live", trial=4, failure="infrastructure")
         self.assertIn("T01", r.missing("basic"))
@@ -156,3 +156,82 @@ class Evidence(unittest.TestCase):
         }
         r.record_coding(artifacts, {}, pins={k: "b" * 64 for k in artifacts})
         self.assertEqual(json.loads(r.export())["summary"]["verifier/coding/fixture"]["successes"], 0)
+
+    def test_declared_live_passes_do_not_clear_agent(self):
+        from ollama_ngrok.evaluation import REQUIRED
+
+        r = Report(profile(client="k", router="r", gateway="g", fixture="ledger-v1"))
+        for case in REQUIRED["agent"]:
+            layer = dict(
+                coding="verifier",
+                generation="harness",
+                comprehension="harness",
+                alias="router",
+                kilo="harness",
+                gateway="gateway",
+                T21="gateway",
+                T20="router",
+                T23="managed",
+                T22="managed",
+                T09="managed",
+                T12="managed",
+            ).get(case, "model")
+            for trial in range(1, 4):
+                r.add(layer, case, "PASS", {}, source="live", trial=trial)
+        self.assertEqual(len(r._rows), 72)
+        self.assertEqual(set(r.missing("agent")), REQUIRED["agent"])
+        self.assertTrue(all(row["origin"] == "declared" for row in json.loads(r.export())["results"]))
+
+    def test_nonconsecutive_trials_are_not_consistent(self):
+        r = Report(profile())
+        for trial in (1, 2, 4):
+            r.add("model", "T03", "PASS", {}, trial=trial)
+        self.assertFalse(json.loads(r.export())["summary"]["model/T03/fixture"]["consistent_pass"])
+
+    def test_trial_binding_and_stale_owner(self):
+        # Internal bookkeeping simulation only. No external evidence is recorded.
+        from unittest.mock import Mock
+
+        r = Report(profile())
+        with self.assertRaises(AttributeError):
+            r.profile = profile(start=8192)
+        self.assertNotEqual(r.binding(1), r.binding(2))
+        self.assertNotEqual(r.binding(1), Report(profile()).binding(1))
+        owner = Mock(settings={}, env={})
+        owner.generation.return_value = "gen"
+        owner.inventory_revision.return_value = 1
+        r._owner = (owner, 1, {}, (None,) * 3)
+        for trial in (1, 2, 3):
+            r._store(
+                "model", "T01", "PASS", {"duration": 0.1}, source="live", trial=trial, origin="observed"
+            )
+        self.assertNotIn("T01", r.missing("basic"))
+        e = dict(binding=r.binding(1), operator_attested=True, capture_id="abcdefgh")
+        r._capture(1, e)
+        for bad in (
+            e,
+            dict(e, capture_id="12345678", operator_attested=False),
+            dict(e, capture_id="12345678", binding=r.binding(2)),
+            dict(e, capture_id="12345678", binding=Report(profile()).binding(1)),
+        ):
+            with self.assertRaises(ValueError):
+                r._capture(1, bad)
+        owner.inventory_revision.return_value = 2
+        self.assertIn("T01", r.missing("basic"))
+        with self.assertRaises(ValueError):
+            r._require_trial(1)
+
+    def test_code_generation_independent_of_runtime_generation(self):
+        r = Report(profile())
+        trace = dict.fromkeys(
+            "clean_runner protected git_scope local_only test_added diagnosed interrupted resumed independent_rerun kilo comprehension generation".split(),
+            True,
+        )
+        trace.update(runtime_generation="gen", test_exits=[1, 1, 0])
+        a = {
+            k: dict(suite="ledger-v1", task=k, status="PASS", baseline="a" * 64)
+            for k in ("repair", "refactor", "handoff")
+        }
+        r.record_coding(a, trace, pins={k: "a" * 64 for k in a})
+        self.assertEqual(json.loads(r.export())["summary"]["harness/generation/fixture"]["successes"], 1)
+        self.assertIn("generation", r.missing("agent"))

@@ -196,6 +196,29 @@ def verify(root, task="repair"):
     return dict(report, status="PASS")
 
 
+def record_verified(report, exports, trace, *, trial, source="fixture"):
+    """Run inside the trusted checkout, never import candidate code or a returned PASS."""
+    if source not in ("fixture", "live") or set(exports) != set(TASKS):
+        raise ValueError("Expected all three frozen exports")
+    if source == "live":
+        report._capture(trial, trace)
+        if not report._passed("router", "alias", trial):
+            raise ValueError("Missing same-trial client route")
+    identities = set()
+    for path in exports.values():
+        info = Path(path).lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Expected a frozen directory")
+        identities.add((info.st_dev, info.st_ino))
+    if len(identities) != len(TASKS) or report._exports & identities:
+        raise ValueError("Reused workspace")
+    report._exports.update(identities)
+    pins = {task: fingerprint(task) for task in TASKS}
+    artifacts = {task: verify(Path(exports[task]), task) for task in TASKS}
+    report._coding(artifacts, trace, pins, trial, source)
+    return artifacts
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "verify"))

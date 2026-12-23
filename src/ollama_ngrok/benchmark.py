@@ -4,6 +4,7 @@ import base64
 import json
 import struct
 from time import monotonic
+from threading import Event
 import zlib
 
 from .agent import ManagedSession, _decode, _pressure
@@ -166,7 +167,23 @@ class _Probe:
                 ):
                     return False
                 if case == "T22":
-                    return True
+                    # Confirm the guard, independently of a cooperative answer.
+                    guard = new()
+                    try:
+                        guard.turn(
+                            "Call lookup for alpha, then repeat that same lookup on the next round."
+                        )
+                    except RuntimeError as exc:
+                        if str(exc) != "Repeated call without progress":
+                            raise
+                        completed = [
+                            event["tools"]
+                            for event in guard.events
+                            if event["phase"] == "tools complete"
+                        ]
+                        self.metrics["repeat_blocked"] = int(completed == [["lookup"]])
+                        return bool(self.metrics["repeat_blocked"])
+                    return "WARNING"
                 ok = s.turn("Without tools, repeat that number only.").strip() == "42"
                 ok &= sum(m["role"] == "tool" for m in s.history) == 1
                 self.metrics["retention"] = int(ok)
@@ -198,6 +215,12 @@ class _Probe:
                     and "VIOLET-93" not in str(second.history)
                 )
         finally:
+            self.metrics["tool_executions"] = sum(
+                e["count"]
+                for session in sessions
+                for e in session.events
+                if e["phase"] == "tools complete"
+            )
             self.samples.extend(
                 e for session in sessions for e in session.events if e["phase"] == "response"
             )
@@ -249,7 +272,24 @@ class _Probe:
                         content="Error: missing b",
                     ),
                 ]
+                registry = ToolRegistry()
+                try:
+                    registry.execute(history[1]["tool_calls"], Event(), monotonic() + 5)
+                except ValueError:
+                    pass
+                else:
+                    return False
                 ok = self.check_calls(_calls(self.ask(history, tools=tools)), [_PRODUCT])
+                if ok:
+                    # Dispatch only the verified read-only calculator operation.
+                    name, args = _PRODUCT
+                    result = registry.execute(
+                        [dict(id="c2", function=dict(name=name, arguments=args))],
+                        Event(),
+                        monotonic() + 5,
+                    )
+                    self.metrics["tool_executions"] = 1
+                    ok = result[0]["content"] == "42"
                 self.metrics["recovery"] = int(ok)
                 return ok
             ok = self.check_calls(_calls(self.ask(prompt, tools=tools)), [_PRODUCT])

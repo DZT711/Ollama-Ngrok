@@ -147,3 +147,21 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(metrics["effective_context"], 1200)
         self.assertGreater(metrics["estimated_tokens"], 0)
         self.assertEqual(self.probe("T13", reply("oak fir"))[0], "FAIL")
+
+    def test_fake_owner_cannot_request_live_evidence(self):
+        from ollama_ngrok.evaluation import measure
+
+        with self.assertRaises(RuntimeError):
+            measure(self.runtime, TAG, cases=["T01"], source="live")
+        self.assertFalse(self.requests)
+
+    def test_correction_and_actual_repeat_guard(self):
+        status, m = self.probe("T11", reply("", call("calculator", a=6, op="*", b=7)))
+        self.assertEqual((status, m["tool_executions"]), ("PASS", 1))
+
+        def lookup():
+            return reply("", call("lookup", key="alpha"))
+
+        status, m = self.probe("T22", lookup(), reply("42"), lookup(), lookup())
+        self.assertEqual((status, m["tool_executions"], m["repeat_blocked"]), ("PASS", 2, 1))
+        self.assertEqual(self.probe("T22", lookup(), reply("42"), reply("No"))[0], "WARNING")

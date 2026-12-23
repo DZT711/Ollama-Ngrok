@@ -5,6 +5,7 @@ provenance, actual Kilo execution and independent coding fixture success.
 """
 
 import asyncio
+import json
 import math
 import re
 from time import monotonic
@@ -275,7 +276,11 @@ def _hops(samples, alias, tag, provider):
     for sample in samples:
         client, upstream = sample["client"], sample["upstream"]
         _require(client["model"] == alias and sample["provider"] == provider)
-        _require({**client, "model": tag} == upstream and type(client["stream"]) is bool)
+        _require(
+            json.dumps({**client, "model": tag}, sort_keys=True, allow_nan=False)
+            == json.dumps(upstream, sort_keys=True, allow_nan=False)
+            and type(client["stream"]) is bool
+        )
         status = sample["status"]
         _require(status == sample["upstream_status"])
         if "max_completion_tokens" in client:
@@ -320,6 +325,10 @@ def client_checks(evidence, *, tag, digest, alias, provider, gateway_url, router
                     _require(
                         row["disconnected"] is True
                         and row["recovered"] is True
+                        and row["followup_passed"] is True
+                        and row["upstream_closed"] is True
+                        and row["completion"] in ("not_dispatched", "terminated", "owner_retired")
+                        and (phase == "queued" or row["completion"] != "not_dispatched")
                         and type(row["leases"]) is int
                         and row["leases"] == 0
                     )

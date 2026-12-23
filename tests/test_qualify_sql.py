@@ -107,3 +107,26 @@ class Qualification(unittest.TestCase):
         files = fixture.snapshot(self.root, "repair")
         self.assertTrue(fixture.public.check(files, fixture.public.PUBLIC))
         self.assertEqual(fixture.verify(self.root)["category"], "hidden")
+
+    def test_supervisor_rechecks_exports_and_rejects_reuse(self):
+        from ollama_ngrok.evaluation import Profile, Report
+
+        report = Report(
+            Profile("m:v", "a" * 64, "1", "Q4", "b" * 64, "cpu", "g", 4096, 4096, 4096, 256, "c" * 64)
+        )
+        exports = {"repair": self.root}
+        for task in ("refactor", "handoff"):
+            path = self.root.parent / task
+            fixture.prepare(path, task)
+            exports[task] = path
+        for task, path in exports.items():
+            reference(path, task)
+        artifacts = fixture.record_verified(report, exports, {}, trial=1)
+        self.assertTrue(all(a["status"] == "PASS" for a in artifacts.values()))
+        self.assertIn("coding", report.missing("agent"))
+        with self.assertRaises(ValueError):
+            fixture.record_verified(report, exports, {}, trial=2)
+        with self.assertRaises(ValueError):
+            report.record_coding(
+                artifacts, {}, pins={k: fixture.fingerprint(k) for k in exports}, source="live"
+            )

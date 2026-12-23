@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
+import hashlib
+import secrets
 import json
 import math
 import random
@@ -10,7 +12,7 @@ from statistics import median
 
 from .resources import hardware
 
-SUITE = "p05.1"
+SUITE = "p05.2"
 MATRIX = tuple(f"T{i:02d}" for i in range(1, 24))
 BASIC = {*MATRIX[:5], "T20", "T21", "T23"}
 ASSISTANT = BASIC | {"T13", "T14", "generation", "comprehension"}
@@ -36,6 +38,8 @@ METRICS = RATES | {
     "peak_ram",
     "peak_vram",
     "iterations",
+    "tool_executions",
+    "repeat_blocked",
     "tool_seconds",
     "allocated_context",
     "effective_context",
@@ -62,6 +66,7 @@ class Profile:
     gateway: str | None = None
     fixture: str | None = None
     temperature: float = 0
+    generation_limit: int | None = None
 
 
 def windows(profile, validated=0):
@@ -132,7 +137,9 @@ def summarize(rows):
         infrastructure_failures=sum(r["failure"] == "infrastructure" for r in rows),
         first_pass=rows[0]["trial"] == 1 and rows[0]["state"] == "PASS",
         success_rate=wins / len(attempts) if attempts else None,
-        consistent_pass=len(rows) >= 3 and wins == len(rows),
+        consistent_pass=len(rows) >= 3
+        and wins == len(rows)
+        and [r["trial"] for r in rows] == list(range(1, len(rows) + 1)),
     )
     values = defaultdict(list)
     tokens = []
@@ -183,10 +190,76 @@ class Report:
             )
         ):
             raise ValueError("Invalid metadata")
-        self.profile = profile
+        self._profile = profile
+        self._owner = None
+        self._run = secrets.token_hex(16)
+        self._gateway = self._route = None
+        self._exports = set()
+        self._capture_ids = set()
         self._rows = {}
 
+    @property
+    def profile(self):
+        return self._profile
+
+    def binding(self, trial):
+        """Correlation data for a trusted supervisor. This is not a signature."""
+        if type(trial) is not int or trial < 1:
+            raise ValueError("Invalid trial")
+        encoded = json.dumps(asdict(self.profile), sort_keys=True, allow_nan=False).encode()
+        return dict(suite=SUITE, profile=hashlib.sha256(encoded).hexdigest(), run=self._run, trial=trial)
+
+    def _current(self):
+        if not self._owner:
+            return False
+        runtime, revision, settings, env = self._owner
+        try:
+            return (
+                runtime.generation() == self.profile.generation
+                and runtime.inventory_revision() == revision
+                and runtime.settings == settings
+                and _env(runtime) == env
+            )
+        except RuntimeError:
+            return False
+
+    def _require_trial(self, trial, evidence=None):
+        if not self._current() or not self._passed("model", "T01", trial):
+            raise ValueError("No current model observation for this trial")
+        if evidence is not None and (
+            evidence.get("binding") != self.binding(trial)
+            or type((evidence.get("binding") or {}).get("trial")) is not int
+            or evidence.get("operator_attested") is not True
+        ):
+            raise ValueError("Unbound operator observation")
+
+    def _capture(self, trial, evidence):
+        self._require_trial(trial, evidence)
+        capture = evidence.get("capture_id")
+        if (
+            not isinstance(capture, str)
+            or not re.fullmatch("[a-zA-Z0-9_-]{8,80}", capture)
+            or capture in self._capture_ids
+        ):
+            raise ValueError("Missing or repeated supervisor capture")
+        self._capture_ids.add(capture)
+
+    def _passed(self, layer, case, trial):
+        row = self._rows.get((layer, case, "live", trial))
+        return bool(
+            row
+            and row["origin"] in {"observed", "operator", "verifier"}
+            and row["binding"] == self.binding(trial)
+            and row["state"] == "PASS"
+        )
+
     def add(self, layer, case, state, metrics, *, source="fixture", trial=1, failure=None):
+        """Preserve declarations for analysis. They never qualify a case."""
+        self._store(
+            layer, case, state, metrics, source=source, trial=trial, failure=failure, origin="declared"
+        )
+
+    def _store(self, layer, case, state, metrics, *, source, trial, origin, failure=None):
         key = (layer, case, source, trial)
         if (
             layer not in {"model", "managed", "gateway", "router", "harness", "verifier"}
@@ -211,6 +284,8 @@ class Report:
             ):
                 raise ValueError("Invalid measurement")
         self._rows[key] = dict(
+            origin=origin,
+            binding=self.binding(trial),
             layer=layer,
             case=case,
             state=state,
@@ -220,16 +295,17 @@ class Report:
             failure=failure,
         )
 
-    def _record(self, layer, case, required, rows, trial, source):
+    def _record(self, layer, case, required, rows, trial, source, origin="declared"):
         states = {}
         for key, state, data in rows:
             if key in states:
                 raise ValueError("Duplicate probe")
-            self.add(
+            self._store(
                 layer,
                 key,
                 state,
                 data,
+                origin=origin,
                 trial=trial,
                 source=source,
                 failure=(
@@ -244,7 +320,7 @@ class Report:
             outcome = "FAIL"
         elif all(states.get(k) == "PASS" for k in required):
             outcome = "PASS"
-        self.add(layer, case, outcome, {}, trial=trial, source=source)
+        self._store(layer, case, outcome, {}, trial=trial, source=source, origin=origin)
 
     def _record_route(self, rows, *, trial=1, source="fixture"):
         self._record("router", "alias", ("T01", "T20", "T21", "T04", "T10", "T16"), rows, trial, source)
@@ -257,6 +333,32 @@ class Report:
         p = self.profile
         if context > p.ceiling or (p.advertised and context > p.advertised):
             raise ValueError("Context outside profile")
+        if source == "live":
+            import httpx
+
+            self._require_trial(trial)
+            if ("gateway", "T01", source, trial) in self._rows:
+                raise ValueError("Duplicate gateway run")
+            key = (str(client.base_url).rstrip("/"), context, generation, default_generation)
+            if (
+                type(client) is not httpx.AsyncClient
+                or type(client._transport) is not httpx.AsyncHTTPTransport
+                or client._mounts
+                or any(client.event_hooks.values())
+                or client.auth is not None
+                or not p.gateway
+                or context != p.start
+                or generation != p.generation_limit
+                or self._gateway not in (None, key)
+            ):
+                raise ValueError("Unverified gateway configuration")
+            from .qualification import _local
+
+            if not _local(str(client.base_url)) or (
+                default_generation is not None and type(default_generation) is not int
+            ):
+                raise ValueError("Invalid gateway settings")
+            self._gateway = key
         stream = gateway(
             client,
             p.tag,
@@ -267,7 +369,11 @@ class Report:
             expected_owner=(p.generation, p.backend),
         )
         rows = [row async for row in stream]
-        self._record("gateway", "gateway", ("T01", "T03", "T04", "T10", "T21"), rows, trial, source)
+        if source == "live":
+            self._require_trial(trial)
+        self._record(
+            "gateway", "gateway", ("T01", "T03", "T04", "T10", "T21"), rows, trial, source, "observed"
+        )
 
     def check_clients(
         self, evidence, *, alias, provider, gateway_url, router_url, trial=1, source="fixture"
@@ -292,14 +398,38 @@ class Report:
             gateway_url=gateway_url,
             router_url=router_url,
         )
-        self._record_route(rows, trial=trial, source=source)
+        if source == "live":
+            self._capture(trial, evidence)
+            key = (alias, provider, gateway_url, router_url)
+            if (
+                not self._passed("gateway", "gateway", trial)
+                or not self._gateway
+                or self._gateway[0] != gateway_url.rstrip("/")
+                or self._route not in (None, key)
+            ):
+                raise ValueError("Route does not match verified gateway")
+            self._route = key
+        self._record(
+            "router",
+            "alias",
+            ("T01", "T20", "T21", "T04", "T10", "T16"),
+            rows,
+            trial,
+            source,
+            "operator",
+        )
 
     def record_coding(self, artifacts, trace, *, pins, trial=1, source="fixture"):
         """Require independent verifier outputs and separate observed runner events."""
+        if source == "live":
+            raise ValueError("Live verification requires frozen workspace exports")
+        self._coding(artifacts, trace, pins, trial, source)
+
+    def _coding(self, artifacts, trace, pins, trial, source):
         tasks = {"repair", "refactor", "handoff"}
         if source == "live" and (
             self.profile.fixture != "ledger-v1"
-            or trace.get("generation") != self.profile.generation
+            or trace.get("runtime_generation") != self.profile.generation
             or trace.get("digest") != self.profile.digest
         ):
             raise ValueError("Unbound coding trial")
@@ -322,11 +452,24 @@ class Report:
             "resumed",
             "independent_rerun",
         )
-        recovered = trace.get("test_exits") == [1, 1, 0] and all(trace.get(k) is True for k in flags)
-        self.add("verifier", "coding", "PASS" if complete else "FAIL", {}, source=source, trial=trial)
+        exits = trace.get("test_exits")
+        recovered = (
+            exits == [1, 1, 0]
+            and all(type(code) is int for code in exits)
+            and all(trace.get(k) is True for k in flags)
+        )
+        self._store(
+            "verifier",
+            "coding",
+            "PASS" if complete else "FAIL",
+            {},
+            source=source,
+            trial=trial,
+            origin="verifier" if source == "live" else "declared",
+        )
         for case in ("generation", "comprehension", "kilo"):
             ok = complete and recovered and trace.get(case) is True
-            self.add(
+            self._store(
                 "harness",
                 case,
                 "PASS" if ok else "FAIL",
@@ -334,12 +477,15 @@ class Report:
                 source=source,
                 trial=trial,
                 failure=None if ok else "fixture",
+                origin="operator",
             )
 
     def missing(self, target, *, enabled=()):
         p = self.profile
         needed = set(REQUIRED[target]) | set(enabled)
-        if not all((p.template, p.quantization, p.backend, p.hardware, p.generation, p.fingerprint)):
+        if not self._current() or not all(
+            (p.template, p.quantization, p.backend, p.hardware, p.generation, p.fingerprint)
+        ):
             return sorted(needed)
         special = dict(
             coding="verifier",
@@ -374,22 +520,33 @@ class Report:
                 for r in self._rows.values()
                 if r["case"] == case and r["source"] == "live" and r["layer"] == layer
             ]
-            if rows and all(r["state"] == "PASS" for r in rows):
-                if any(
-                    {1, 2, 3} <= {r["trial"] for r in rows if r["layer"] == name}
-                    for name in {r["layer"] for r in rows}
-                ):
-                    needed.remove(case)
+            trials = {r["trial"] for r in rows}
+            if (
+                len(trials) >= 3
+                and trials == set(range(1, len(trials) + 1))
+                and all(
+                    self._passed(layer, case, t)
+                    and self._passed("model", "T01", t)
+                    and (case != "T20" or self._passed("router", "alias", t))
+                    and (case != "T21" or self._passed("gateway", "gateway", t))
+                    for t in trials
+                )
+            ):
+                needed.remove(case)
         return sorted(needed)
 
     def export(self):
         groups = defaultdict(list)
         for row in self._rows.values():
-            groups["/".join(row[k] for k in ("layer", "case", "source"))].append(row)
+            name = "/".join(row[k] for k in ("layer", "case", "source"))
+            if row["origin"] == "declared" and row["source"] == "live":
+                name += "/declared"
+            groups[name].append(row)
         return json.dumps(
             dict(
                 suite=SUITE,
                 profile=asdict(self.profile),
+                gateway_settings=self._gateway,
                 results=list(self._rows.values()),
                 summary={k: summarize(v) for k, v in groups.items()},
                 missing={k: self.missing(k) for k in REQUIRED},
@@ -397,6 +554,13 @@ class Report:
             allow_nan=False,
             sort_keys=True,
         )
+
+
+def _env(runtime):
+    return tuple(
+        runtime.env.get(k)
+        for k in ("OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE", "OLLAMA_CONTEXT_LENGTH")
+    )
 
 
 def _profile(runtime, tag, snapshot, context):
@@ -427,6 +591,7 @@ def _profile(runtime, tag, snapshot, context):
         cfg["APP_CONTEXT_MAX"],
         min(256, cfg["APP_GENERATION_MAX"]),
         row["key"],
+        generation_limit=cfg["APP_GENERATION_MAX"],
     )
 
 
@@ -458,11 +623,22 @@ def measure(
 
     if type(trials) is not int or not 1 <= trials <= 20 or source not in ("live", "fixture"):
         raise ValueError("Invalid trial settings")
+    if source == "live":
+        from .lifecycle import Runtime
+        from .backend import Ollama
+
+        if type(runtime) is not Runtime:
+            raise ValueError("Live measurement requires the project runtime")
+        Runtime.require_owner(runtime)
+        if type(runtime.adapter()) is not Ollama:
+            raise ValueError("Live measurement requires the owner adapter")
     cases = tuple(cases)
     snap = hardware()
     profile = _profile(runtime, tag, snap, context)
     report = Report(replace(profile, client=client, router=router, gateway=gateway, fixture=fixture))
     revision = runtime.inventory_revision()
+    if source == "live":
+        report._owner = (runtime, revision, runtime.settings.copy(), _env(runtime))
     for trial in range(1, trials + 1):
         readings = [_usage(snap)]
         pending = []
@@ -477,7 +653,10 @@ def measure(
         if revision != runtime.inventory_revision() or profile != _profile(runtime, tag, snap, context):
             raise RuntimeError("Changed trial identity. Discard results.")
         for case, state, metrics in pending:
-            report.add(
+            if source == "live" and state == "PASS" and case != "T01":
+                if not metrics.get("prompt_tokens") or not metrics.get("output_tokens"):
+                    state = "WARNING"
+            report._store(
                 "managed" if case in MANAGED else "model",
                 case,
                 state,
@@ -485,5 +664,6 @@ def measure(
                 trial=trial,
                 source=source,
                 failure="model" if state == "FAIL" else None,
+                origin="observed",
             )
     return report

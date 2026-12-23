@@ -233,7 +233,15 @@ class Observations(unittest.TestCase):
             samples=self.samples,
             missing_alias_status=404,
             cancellation={
-                phase: dict(disconnected=True, leases=0, recovered=True, seconds=0.25)
+                phase: dict(
+                    disconnected=True,
+                    leases=0,
+                    recovered=True,
+                    seconds=0.25,
+                    upstream_closed=True,
+                    followup_passed=True,
+                    completion="terminated",
+                )
                 for phase in ("queued", "generating", "tool")
             },
         )
@@ -309,3 +317,16 @@ class Observations(unittest.TestCase):
         self.route["router_version"] = "other"
         with self.assertRaises(ValueError):
             report.check_clients(self.data, **settings)
+
+    def test_no_recovery_credit_for_unknown_completion_or_changed_field_type(self):
+        self.samples[0]["upstream"]["max_tokens"] = 64.0
+        self.assertEqual(self.check()["T21"], "FAIL")
+        for key, value in [
+            ("completion", "unknown"),
+            ("upstream_closed", False),
+            ("followup_passed", False),
+        ]:
+            row = self.data["cancellation"]["generating"]
+            old, row[key] = row[key], value
+            self.assertEqual(self.check()["T20"], "FAIL")
+            row[key] = old
