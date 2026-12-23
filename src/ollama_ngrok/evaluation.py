@@ -43,6 +43,13 @@ METRICS = RATES | {
     "tool_seconds",
     "allocated_context",
     "effective_context",
+    "tested_context",
+    "observed_context",
+    "usable_input",
+    "template_reserve",
+    "reasoning_reserve",
+    *(f"observed_{level}" for level in (25, 50, 75, 90)),
+    *(f"retention_{level}" for level in (25, 50, 75, 90)),
     "estimated_tokens",
 }
 
@@ -67,6 +74,7 @@ class Profile:
     fixture: str | None = None
     temperature: float = 0
     generation_limit: int | None = None
+    seed: int = 0
 
 
 def windows(profile, validated=0):
@@ -111,11 +119,15 @@ def calibration(samples):
 def retention_prompt(window, reserve, seed):
     if window not in {4096 << i for i in range(6)} or not 0 <= reserve <= window - 256:
         raise ValueError("Invalid recall budget")
+    return _recall_text(window - reserve, seed)
+
+
+def _recall_text(size, seed):
     rng = random.Random(seed)
     keys = [f"{rng.getrandbits(64):016x}" for _ in range(3)]
-    instruction = "Return only the three marked codes in order.\n"
+    instruction = "Return only the three marked codes in order separated by spaces.\n"
     markers = [f"\ncode={key}\n" for key in keys]
-    size = (window - reserve - len(instruction) - sum(map(len, markers))) // 2
+    size = (size - len(instruction) - sum(map(len, markers))) // 2
     return instruction + (" data" * (size // 5)).join(markers), keys
 
 
@@ -617,6 +629,7 @@ def measure(
     router=None,
     gateway=None,
     fixture=None,
+    seed=0,
 ):
     """Opt-in probes on the installed exact tag. No pulls, restarts or configuration changes."""
     from .benchmark import run, MANAGED
@@ -632,10 +645,14 @@ def measure(
         Runtime.require_owner(runtime)
         if type(runtime.adapter()) is not Ollama:
             raise ValueError("Live measurement requires the owner adapter")
+    if type(seed) is not int or not 0 <= seed < 2**63:
+        raise ValueError("Invalid benchmark seed")
     cases = tuple(cases)
     snap = hardware()
     profile = _profile(runtime, tag, snap, context)
-    report = Report(replace(profile, client=client, router=router, gateway=gateway, fixture=fixture))
+    report = Report(
+        replace(profile, client=client, router=router, gateway=gateway, fixture=fixture, seed=seed)
+    )
     revision = runtime.inventory_revision()
     if source == "live":
         report._owner = (runtime, revision, runtime.settings.copy(), _env(runtime))
@@ -643,7 +660,12 @@ def measure(
         readings = [_usage(snap)]
         pending = []
         for case, state, metrics in run(
-            runtime, tag, digest=profile.digest, context=profile.start, cases=cases
+            runtime,
+            tag,
+            digest=profile.digest,
+            context=profile.start,
+            cases=cases,
+            seed=seed + trial - 1,
         ):
             snap = hardware()
             readings.append(_usage(snap))

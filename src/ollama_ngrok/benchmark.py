@@ -94,6 +94,7 @@ class _Probe:
                     or type(data["done"]) is not bool
                     or msg["role"] != "assistant"
                     or not isinstance(msg.get("content", ""), str)
+                    or data.get("truncated", False) is not False
                     or data.get("done_reason") not in (None, "stop")
                 ):
                     raise ValueError("Invalid native reply")
@@ -345,29 +346,45 @@ class _Probe:
             ok = projection != messages and self.ask(projection)["content"] == "iris"
             self.metrics["retention"] = int(ok)
             return ok
-        facts = ["oak", "elm", "fir"]
+        from .evaluation import _recall_text
+
+        # Additional margins for chat framing and reasoning. Never change num_ctx.
+        usable = self.window - self.output - 128 - 128
+        self.metrics.update(usable_input=usable, reasoning_reserve=128, template_reserve=128)
+        if usable < 1024:
+            return "UNSUPPORTED"
         scores = []
-        # Grow prompt occupancy within the configured window. Never increase allocation.
-        for n in ([8] if case == "T14" else []) + [(self.window - self.output - 256) // 4]:
-            gap = " pad" * n
-            query = f"code=oak{gap} code=elm{gap} code=fir. List all three codes in order separated by spaces only."
+        previous = 0
+        for level in ((25,) if case == "T13" else (25, 50, 75, 90)):
+            target = round(usable * level / 100)
+            # The common filler is roughly one token per five bytes. Size is
+            # only a proposal. Backend counts alone establish occupancy.
+            query, keys = _recall_text(5 * (target - 40), f"{case}/{self.seed}/{level}")
             words = self.ask(query)["content"].split()
-            scores.extend(a == b for a, b in zip(facts, words + [""] * 3))
-            if len(words) != 3:
-                scores[-3:] = [False] * 3
-        self.metrics["retention"] = sum(scores) / len(scores)
-        if all(scores):
+            hits = sum(a == b for a, b in zip(keys, words)) if len(words) == 3 else 0
+            scores.append(hits / 3)
+            self.metrics[f"retention_{level}"] = hits / 3
+            self.metrics["retention"] = sum(scores) / len(scores)
             observed = self.samples[-1].get("prompt_tokens")
-            if observed:
-                self.metrics["effective_context"] = observed
-        if case == "T14" and all(scores):
-            short, long = [sample.get("prompt_tokens") for sample in self.samples]
-            if short is None or long is None or long <= short:
-                return "WARNING"
-        return all(scores)
+            if observed is None:
+                return "WARNING" if hits == 3 else False
+            self.metrics[f"observed_{level}"] = observed
+            self.metrics["observed_context"] = max(previous, observed)
+            if (
+                observed > usable
+                or abs(observed - target) > usable * 0.05
+                or observed - previous < usable * 0.10
+            ):
+                return "WARNING" if hits == 3 else False
+            self.metrics["tested_context"] = observed
+            if hits != 3:
+                return False
+            previous = observed
+            self.metrics["effective_context"] = observed
+        return True
 
 
-def run(runtime, tag, *, digest=None, context=None, cases=CASES):
+def run(runtime, tag, *, digest=None, context=None, cases=CASES, seed=0):
     """Yield case, state and numeric metrics. Any infrastructure error invalidates the trial."""
     backend = runtime.adapter()
     revision, settings = runtime.inventory_revision(), runtime.settings.copy()
@@ -414,6 +431,7 @@ def run(runtime, tag, *, digest=None, context=None, cases=CASES):
         if _pressure(hardware()) and window > 4096:
             raise MemoryError("Insufficient headroom for this profile")
         probe = _Probe(runtime, tag, window, output)
+        probe.seed = seed
         start = monotonic()
         token = managed_inventory.set(revision)
         config = managed_settings.set(settings)
@@ -433,7 +451,7 @@ def run(runtime, tag, *, digest=None, context=None, cases=CASES):
         finally:
             managed_settings.reset(config)
             managed_inventory.reset(token)
-        if case in {"T13", "T14"} and result is True:
+        if case in {"T13", "T14"} and "effective_context" in probe.metrics:
             allocated = [
                 m.get("context_length")
                 for m in backend.resident()
@@ -441,10 +459,10 @@ def run(runtime, tag, *, digest=None, context=None, cases=CASES):
             ]
             if len(allocated) == 1 and type(allocated[0]) is int and allocated[0] > 0:
                 probe.metrics["allocated_context"] = allocated[0]
-                if allocated[0] < window:
+            if probe.metrics.get("allocated_context", 0) < window:
+                probe.metrics.pop("effective_context", None)
+                if result is True:
                     result = "WARNING"
-            if "effective_context" not in probe.metrics:
-                result = "WARNING"
         probe.metrics["duration"] = monotonic() - start
         verify()
         state = result if isinstance(result, str) else "PASS" if result else "FAIL"

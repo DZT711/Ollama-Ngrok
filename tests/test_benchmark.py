@@ -137,16 +137,61 @@ class Benchmark(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             measure(self.runtime, TAG, cases=["T03"])
 
+    def echo(self, count, *, omit=False, **extra):
+        def answer():
+            import re
+
+            facts = re.findall(r"code=([0-9a-f]+)", self.requests[-1]["messages"][0]["content"])
+            return reply(" ".join(facts[:2] if omit else facts), prompt_eval_count=count, **extra)
+
+        return answer
+
     def test_measured_recall_calibration(self):
         self.backend.resident = lambda: [dict(name=TAG, digest="d", context_length=4096)]
-        state, metrics = self.probe(
-            "T14", reply("oak elm fir"), reply("oak elm fir", prompt_eval_count=1200)
-        )
+        samples = [self.echo(n) for n in (896, 1792, 2688, 3226)]
+        state, metrics = self.probe("T14", *samples)
         self.assertEqual(state, "PASS")
         self.assertEqual(metrics["allocated_context"], 4096)
-        self.assertEqual(metrics["effective_context"], 1200)
+        self.assertEqual(metrics["effective_context"], 3226)
+        self.assertEqual(metrics["observed_context"], 3226)
+        self.assertEqual(metrics["tested_context"], 3226)
         self.assertGreater(metrics["estimated_tokens"], 0)
+        self.assertEqual({r["options"]["num_ctx"] for r in self.requests}, {4096})
         self.assertEqual(self.probe("T13", reply("oak fir"))[0], "FAIL")
+
+    def test_underfilled_stalled_and_missing_usage(self):
+        self.backend.resident = lambda: [dict(name=TAG, digest="d", context_length=4096)]
+        for counts in [(32, 33), (896, 897), (None,), (896, None), (896, 1792, 2688, 3600)]:
+            state, m = self.probe("T14", *(self.echo(n) for n in counts))
+            self.assertNotEqual(state, "PASS")
+            self.assertLessEqual(m.get("effective_context", 0), 2688)
+        self.backend.resident = lambda: []
+        self.assertEqual(self.probe("T13", self.echo(896))[0], "WARNING")
+
+    def test_truncation_fixed_answers_and_partial_recall(self):
+        self.backend.resident = lambda: [dict(name=TAG, digest="d", context_length=4096)]
+        for response in [
+            reply("oak elm fir", prompt_eval_count=896),
+            self.echo(896, truncated=True),
+            self.echo(896, done_reason="length"),
+        ]:
+            state, m = self.probe("T14", response)
+            self.assertEqual(state, "FAIL")
+            self.assertNotIn("effective_context", m)
+        state, m = self.probe("T14", self.echo(896), self.echo(1792, omit=True))
+        self.assertEqual(state, "FAIL")
+        self.assertEqual(m["tested_context"], 1792)
+        self.assertEqual(m["effective_context"], 896)
+        self.assertLess(m["retention"], 1)
+
+    def test_seed_replay_and_trial_independence(self):
+        self.backend.resident = lambda: [dict(name=TAG, digest="d", context_length=4096)]
+        for seed in (42, 42, 43):
+            self.outputs = [self.echo(896)]
+            self.assertEqual(next(run(self.runtime, TAG, cases=["T13"], seed=seed))[1], "PASS")
+        first, replay, other = self.requests
+        self.assertEqual(first, replay)
+        self.assertNotEqual(first, other)
 
     def test_fake_owner_cannot_request_live_evidence(self):
         from ollama_ngrok.evaluation import measure
@@ -165,3 +210,17 @@ class Benchmark(unittest.TestCase):
         status, m = self.probe("T22", lookup(), reply("42"), lookup(), lookup())
         self.assertEqual((status, m["tool_executions"], m["repeat_blocked"]), ("PASS", 2, 1))
         self.assertEqual(self.probe("T22", lookup(), reply("42"), reply("No"))[0], "WARNING")
+
+    def test_repeated_occupancy_export(self):
+        from ollama_ngrok.evaluation import measure
+
+        self.row.update(
+            digest="a" * 64, version="1", quantization="Q4", template_hash="b" * 64, key="c" * 64
+        )
+        self.backend.resident = lambda: [dict(name=TAG, digest="a" * 64, context_length=4096)]
+        self.outputs = [self.echo(n) for _ in range(3) for n in (896, 1792, 2688, 3226)]
+        data = json.loads(measure(self.runtime, TAG, seed=9, trials=3, cases=["T14"]).export())
+        self.assertEqual(len({r["messages"][0]["content"] for r in self.requests}), 12)
+        self.assertEqual(data["profile"]["seed"], 9)
+        self.assertEqual(data["summary"]["model/T14/fixture"]["effective_context"]["maximum"], 3226)
+        self.assertIn("T14", data["missing"]["agent"])
