@@ -136,7 +136,15 @@ async def _stream(client, path, body, tool):
 
 
 async def gateway(
-    client, tag, digest, *, context, generation, default_generation=None, expected_owner=None
+    client,
+    tag,
+    digest,
+    *,
+    context,
+    generation,
+    default_generation=None,
+    expected_owner=None,
+    expected_instance=None
 ):
     """Yield T01/21/03/04/10 for an authenticated HTTPX loopback client.
 
@@ -162,6 +170,7 @@ async def gateway(
                 if test == "T01":
                     pin = await _pin(client, tag, digest)
                     _require(expected_owner is None or pin[1:] == expected_owner)
+                    _require(expected_instance is None or pin[0] == expected_instance)
                     models = (await _json(client, "/v1/models"))["data"]
                     _require([m["digest"] for m in models if m["id"] == tag] == [digest])
                 elif test == "T21":

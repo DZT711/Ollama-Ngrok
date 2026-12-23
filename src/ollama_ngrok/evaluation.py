@@ -221,6 +221,12 @@ class Report:
         encoded = json.dumps(asdict(self.profile), sort_keys=True, allow_nan=False).encode()
         return dict(suite=SUITE, profile=hashlib.sha256(encoded).hexdigest(), run=self._run, trial=trial)
 
+    def _gateway_identity(self):
+        worker = getattr(self._owner[0], "_gateway", None)
+        if not worker or not worker.thread.is_alive() or worker.gateway.draining:
+            return None
+        return (f"http://127.0.0.1:{worker.port}", worker.gateway.instance)
+
     def _current(self):
         if not self._owner:
             return False
@@ -231,6 +237,7 @@ class Report:
                 and runtime.inventory_revision() == revision
                 and runtime.settings == settings
                 and _env(runtime) == env
+                and (not self._gateway or self._gateway_identity() == self._gateway[:2])
             )
         except RuntimeError:
             return False
@@ -260,7 +267,10 @@ class Report:
         row = self._rows.get((layer, case, "live", trial))
         return bool(
             row
-            and row["origin"] in {"observed", "operator", "verifier"}
+            and row["origin"]
+            == {"verifier": "verifier", "router": "operator", "harness": "operator"}.get(
+                layer, "observed"
+            )
             and row["binding"] == self.binding(trial)
             and row["state"] == "PASS"
         )
@@ -351,7 +361,10 @@ class Report:
             self._require_trial(trial)
             if ("gateway", "T01", source, trial) in self._rows:
                 raise ValueError("Duplicate gateway run")
-            key = (str(client.base_url).rstrip("/"), context, generation, default_generation)
+            identity = self._gateway_identity()
+            if not identity or identity[0] != str(client.base_url).rstrip("/"):
+                raise ValueError("Expected the current owner gateway")
+            key = (*identity, context, generation, default_generation)
             if (
                 type(client) is not httpx.AsyncClient
                 or type(client._transport) is not httpx.AsyncHTTPTransport
@@ -379,6 +392,7 @@ class Report:
             generation=generation,
             default_generation=default_generation,
             expected_owner=(p.generation, p.backend),
+            expected_instance=self._gateway[1] if source == "live" else None,
         )
         rows = [row async for row in stream]
         if source == "live":
@@ -412,6 +426,8 @@ class Report:
         )
         if source == "live":
             self._capture(trial, evidence)
+            if not self._gateway or route.get("gateway_instance") != self._gateway[1]:
+                raise ValueError("Stale gateway instance")
             key = (alias, provider, gateway_url, router_url)
             if (
                 not self._passed("gateway", "gateway", trial)

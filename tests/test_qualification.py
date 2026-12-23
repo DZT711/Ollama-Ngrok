@@ -142,6 +142,22 @@ class Probes(unittest.IsolatedAsyncioTestCase):
             )
         }
 
+    async def test_gateway_replacement_same_generation(self):
+        states = [
+            s
+            async for _, s, _ in gateway(
+                self.client,
+                TAG,
+                DIGEST,
+                context=4096,
+                generation=256,
+                expected_owner=("1", "1"),
+                expected_instance="retired",
+            )
+        ]
+        self.assertEqual(states, ["FAIL"])
+        self.assertFalse(self.forwarded)
+
     async def test_protocols_and_limits(self):
         for self.default in (None, 32, -1):
             result = await self.probe()
