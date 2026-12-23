@@ -28,9 +28,9 @@ class Exports(unittest.TestCase):
             playground = name == 'agent-ready-ollama.ipynb'
             code += f"\nassert ('ManagedSession' in globals()) == {playground!r}"
             if playground:
-                code += "\nassert ManagedSession.__module__.endswith('.agent')"
+                code += "\nassert ManagedSession.__module__.endswith('.agent') and callable(evaluate_installed)"
             with tempfile.TemporaryDirectory() as cwd:
-                subprocess.run([sys.executable, '-IS', '-c', code + '\nassert Runtime and not Runtime().running()'],
+                subprocess.run([sys.executable, '-IS', '-'], input=code + '\nassert Runtime and not Runtime().running()', text=True,
                                cwd=cwd, check=True)
 
     def test_drift(self):

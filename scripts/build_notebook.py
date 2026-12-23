@@ -14,7 +14,7 @@ def bundle(server=False, playground=False):
     modules = {name: (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
                for name in ('config', 'backend', 'resources', 'lifecycle')}
     if playground:
-        for name in ('agent_tools', 'agent_context', 'agent'):
+        for name in ('agent_tools', 'agent_context', 'agent', 'benchmark', 'evaluation'):
             modules[name] = (ROOT / 'src/ollama_ngrok' / (name + '.py')).read_text(encoding='utf8')
     optional = {}
     if server:
@@ -23,7 +23,7 @@ def bundle(server=False, playground=False):
     digest = hashlib.sha256(json.dumps({**modules, **optional}, sort_keys=True).encode()).hexdigest()
     runtime_binding = "_module.Runtime"
     if playground:
-        runtime_binding = "sys.modules[_package + '.lifecycle'].Runtime\n    ManagedSession = _module.ManagedSession"
+        runtime_binding = "sys.modules[_package + '.lifecycle'].Runtime\n    ManagedSession = sys.modules[_package + '.agent'].ManagedSession\n    evaluate_installed = _module.measure"
     return f'''{BEGIN}
 import sys
 from types import ModuleType
