@@ -5,10 +5,10 @@ import sys
 from pathlib import Path
 
 SHA = "https://github.com/DZT711/Ollama-Ngrok/commit/a6486b6722542ef5c6b7b5a37cec93ced0610da8".rsplit("/", 1)[1]
-CHECKPOINT = 32
+CHECKPOINT = 36
 P04_SHA = "local git:0fdedf156ce94efe2a8d2bd830138cf263d9f6f7".split(":")[1]
-LOCAL_SHA = "local git:c56718dd8bdd55d9994cbb9f39344dc8a99bda35".split(":")[1]
-PILOT_RULES = {1, 4, 5, 12, 30}
+LOCAL_SHA = "local git:3986fd56cabe801e344ef54357992ec9766e65c2".split(":")[1]
+PILOT_RULES = {1, 4, 5, 12, 30, 33, 35}
 CASES = [
     ("ngrok public forwarding", {5}),
     ("endpoint serving playground", {1}),
@@ -41,6 +41,7 @@ def complete_pages(fetch, fallback):
 def applicability(r):
     # Historical evaluation at the pinned checkout. Only reviewed scopes are recognized.
     if r.get("Applicability") not in {
+        "Every Ollama-Ngrok task involving investigation, implementation, testing, review, deployment, or milestone reporting",
         "Approved P0–P4 roadmap", "Every project task", "Every memory operation",
         "P0.1 local runtime", "P0.2 local runtime", "P0.5 local evaluation", "Inventory discrepancy troubleshooting only",
     }:
@@ -134,7 +135,7 @@ def main(data):
     assert len({r["url"] for r in rows.values()}) == len(rows)
     assert len({(r["Topic Key"], r["Revision"]) for r in rows.values()}) == len(rows)
     state = rows[CHECKPOINT]
-    assert state["Topic Key"] == "state.p05" and state["Revision"] == 2
+    assert state["Topic Key"] == "state.p05" and state["Revision"] == 3
     assert rows[16]["Lifecycle"] == "Superseded"
     assert rows[17]["Topic Key"] == "state.p02" and rows[17]["Lifecycle"] == "Superseded"
     assert rows[18]["Topic Key"] == "state.p03" and rows[18]["Lifecycle"] == "Superseded"
@@ -150,8 +151,10 @@ def main(data):
     assert rows[27]["url"] in json.loads(rows[28]["Related memories"])
     assert rows[28]["url"] in json.loads(rows[31]["Supersedes"])
     assert rows[31]["Lifecycle"] == "Superseded" and rows[31]["Topic Key"] == state["Topic Key"]
-    assert rows[31]["url"] in json.loads(state["Supersedes"])
-    assert "51392950914" in state["Evidence references"]
+    assert rows[31]["url"] in json.loads(rows[32]["Supersedes"])
+    assert rows[32]["Lifecycle"] == "Superseded" and rows[32]["url"] in json.loads(state["Supersedes"])
+    assert "51395684746" in state["Evidence references"]
+    assert "51392950914" in rows[32]["Evidence references"]
     assert rows[27]["url"] in json.loads(rows[29]["Supersedes"])
     assert rows[29]["Lifecycle"] == "Active" and "50942597788" in rows[29]["Evidence references"]
     assert rows[29]["Git SHA"].startswith("dc13b5d") and rows[29]["Revision"] == 3
