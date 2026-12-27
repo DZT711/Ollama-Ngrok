@@ -1,0 +1,306 @@
+{
+  "info": {
+    "name": "Ollama-Ngrok P0.5 L1 loopback",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "tag",
+      "value": ""
+    },
+    {
+      "key": "digest",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Preflight without inference",
+      "item": [
+        {
+          "name": "Liveness",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/health",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.alive).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Reject missing credential",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "Installed model only",
+      "item": [
+        {
+          "name": "Verify model pin",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.models[pm.variables.get(\"tag\")]).to.eql(pm.variables.get(\"digest\"));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Discover alias target",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/v1/models",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.data.filter(m => m.id === pm.variables.get(\"tag\")).map(m => m.digest)).to.eql([pm.variables.get(\"digest\")]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Native chat",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:8000/api/chat",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"options\": {\n    \"num_predict\": 128,\n    \"temperature\": 0\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.model).to.eql(pm.variables.get(\"tag\")); pm.expect(data.done).to.eql(true); pm.expect(data.message.content.trim()).to.eql(\"PING\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Chat Completions",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:8000/v1/chat/completions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"max_tokens\": 128,\n  \"temperature\": 0\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.model).to.eql(pm.variables.get(\"tag\")); pm.expect(data.choices[0].message.content.trim()).to.eql(\"PING\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Reject unsupported budget",
+          "request": {
+            "method": "POST",
+            "url": "http://127.0.0.1:8000/v1/chat/completions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"max_completion_tokens\": 128\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Recheck model pin",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Response contract\", () => {",
+                  "  const data = pm.response.json();",
+                  "  pm.expect(data.models[pm.variables.get(\"tag\")]).to.eql(pm.variables.get(\"digest\"));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    }
+  ]
+}

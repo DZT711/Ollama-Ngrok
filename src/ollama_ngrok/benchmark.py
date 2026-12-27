@@ -107,6 +107,11 @@ class _Probe:
                 terminal = data["done"]
             if not terminal:
                 raise ValueError("Missing completion")
+        if stream:
+            self.metrics["stream_seconds"] = monotonic() - start
+            load = data.get("load_duration")
+            if type(load) is int and load >= 0:
+                self.metrics["stream_load_seconds"] = load / 1e9
         # A proxy for template + messages + schemas, never an actual token count.
         rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         sample = {"estimated_tokens": (len(rendered.encode()) + 2) // 3}
@@ -235,8 +240,9 @@ class _Probe:
             return bool(self.ask("Reply briefly with a greeting.")["content"])
         if case == "T04":
             prompt = "Reply only PING."
-            first = self.ask(prompt)["content"]
-            return self.ask(prompt, stream=True)["content"] == first == "PING"
+            # Stream first so the parity request cannot warm the measured call.
+            first = self.ask(prompt, stream=True)["content"]
+            return self.ask(prompt)["content"] == first == "PING"
         if case == "T05":
             return self.ask("Reverse ABC. Return only the three letters.")["content"] == "CBA"
         if case in ("T06", "T07"):
@@ -432,6 +438,11 @@ def run(runtime, tag, *, digest=None, context=None, cases=CASES, seed=0):
             raise MemoryError("Insufficient headroom for this profile")
         probe = _Probe(runtime, tag, window, output)
         probe.seed = seed
+        if case == "T04":
+            resident = [m for m in backend.resident() if m.get("digest") == row["digest"] or m.get("name") == tag]
+            if any(m.get("digest") != row["digest"] for m in resident):
+                raise RuntimeError("Resident model pin mismatch")
+            probe.metrics["resident_before"] = int(bool(resident))
         start = monotonic()
         token = managed_inventory.set(revision)
         config = managed_settings.set(settings)

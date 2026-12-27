@@ -12,7 +12,7 @@ from statistics import median
 
 from .resources import hardware
 
-SUITE = "p05.2"
+SUITE = "p05.3"
 MATRIX = tuple(f"T{i:02d}" for i in range(1, 24))
 BASIC = {*MATRIX[:5], "T20", "T21", "T23"}
 ASSISTANT = BASIC | {"T13", "T14", "generation", "comprehension"}
@@ -33,6 +33,9 @@ METRICS = RATES | {
     "prompt_seconds",
     "generation_seconds",
     "ttft",
+    "resident_before",
+    "stream_seconds",
+    "stream_load_seconds",
     "queue_seconds",
     "cancellation_recovery",
     "peak_ram",

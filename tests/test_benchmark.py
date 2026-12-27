@@ -78,9 +78,14 @@ class Benchmark(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_stream_parity_and_timing(self):
-        chunks = [reply("PI", done=False), reply("NG")]
-        status, m = self.probe("T04", reply("PING"), chunks)
+        self.backend.resident = lambda: []
+        chunks = [reply("PI", done=False), reply("NG",load_duration=200000000)]
+        status, m = self.probe("T04", chunks, reply("PING"))
         self.assertEqual(status, "PASS")
+        self.assertEqual(m["resident_before"],0)
+        self.assertEqual(m["stream_load_seconds"],.2)
+        self.assertTrue(self.requests[0]["stream"])
+        self.assertGreaterEqual(m["stream_seconds"],m["ttft"])
         self.assertGreaterEqual(m["ttft"], 0)
         self.assertEqual((m["prompt_tokens"], m["generation_seconds"]), (24, 0.2))
         self.assertEqual(self.probe("T04", reply("PING"), [reply("PONG")])[0], "FAIL")
@@ -224,3 +229,12 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(data["profile"]["seed"], 9)
         self.assertEqual(data["summary"]["model/T14/fixture"]["effective_context"]["maximum"], 3226)
         self.assertIn("T14", data["missing"]["agent"])
+
+    def test_warm_stream_missing_load_and_mismatched_residency(self):
+        self.backend.resident=lambda:[dict(name=TAG,digest="d")]
+        state,m=self.probe("T04",reply("PING"),reply("PING"))
+        self.assertEqual((state,m["resident_before"]),("PASS",1))
+        self.assertNotIn("stream_load_seconds",m)
+        self.backend.resident=lambda:[dict(name=TAG,digest="old")]
+        with self.assertRaises(RuntimeError):
+            self.probe("T04")

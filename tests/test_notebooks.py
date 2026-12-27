@@ -33,6 +33,28 @@ class Exports(unittest.TestCase):
                 subprocess.run([sys.executable, '-IS', '-'], input=code + '\nassert Runtime and not Runtime().running()', text=True,
                                cwd=cwd, check=True)
 
+    def test_playground_full_setup_and_no_automatic_evaluation(self):
+        cells = {c['id']: ''.join(c['source']) for c in
+                 json.loads(Path('agent-ready-ollama.ipynb').read_text())['cells']}
+        code = cells['b92b5f66']
+        before, after = code.split('# End generated core')
+        # Exercise the real shell without installing Ollama, packages or a model.
+        code = before + """
+from unittest.mock import Mock, patch
+with patch.object(Runtime, "start", return_value={"version":"fixture"}) as start, patch("importlib.util.find_spec",return_value=True):
+    exec(SETUP)
+    exec(SETUP)
+    assert start.call_count == 2
+probe = Mock()
+with patch.dict(globals(), {"evaluate_installed":probe}):
+    exec(PROBE)
+    probe.assert_not_called()
+    assert evaluation_json is None
+"""
+        with tempfile.TemporaryDirectory() as cwd:
+            subprocess.run([sys.executable, '-IS', '-'], cwd=cwd, check=True, text=True,
+                           input=f'SETUP={after!r}\nPROBE={cells["evaluation"]!r}\n'+code)
+
     def test_drift(self):
         subprocess.run([sys.executable, 'scripts/build_notebook.py', '--check'], check=True)
 
