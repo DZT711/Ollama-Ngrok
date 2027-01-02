@@ -17,6 +17,38 @@ from .leases import Lease, OwnerLane
 from .protocols import bounded_read, CHAT, GET, FIELDS, decode, frames, validate
 
 
+class ClosingStream(httpx.AsyncByteStream):
+    """HTTPX marks responses closed before awaiting transport cleanup."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.complete = False
+
+    async def __aiter__(self):
+        async for chunk in self.stream:
+            yield chunk
+
+    async def aclose(self):
+        async def close_transport():
+            async with asyncio.timeout(5):
+                await self.stream.aclose()
+        closing = asyncio.create_task(close_transport())
+        interrupted = False
+        while not closing.done():
+            try:
+                await asyncio.shield(closing)
+            except asyncio.CancelledError:
+                interrupted = True
+        closing.result()
+        self.complete = True
+        if interrupted:
+            raise asyncio.CancelledError
+
+
+async def _protect_close(response):
+    if not response.is_closed:
+        response.stream = ClosingStream(response.stream)
+
+
 class Exchange(Response):
     def __init__(self, gateway):
         super().__init__()
@@ -53,9 +85,12 @@ class Gateway:
         self.response_limit = 16 << 20
         self.metadata_limit = 8 << 20
         self.outstanding = 0
-        self.draining = False
+        self.draining = self.recovering = False
+        self.recovery_seconds = None
+        self.dispatches = self.closed_dispatch = 0
+        self._next_restart = 0
         self.client = httpx.AsyncClient(base_url="http://" + self.origin, trust_env=False,
-            headers={"Accept-Encoding": "identity"}, timeout=idle, transport=transport, limits=httpx.Limits(max_connections=concurrency))
+            headers={"Accept-Encoding": "identity"}, timeout=idle, transport=transport, event_hooks={"response":[_protect_close]}, limits=httpx.Limits(max_connections=concurrency))
         self.app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
         async def endpoint(request: Request):
@@ -77,6 +112,62 @@ class Gateway:
         finally:
             self.lane.pool.shutdown(wait=False)
             await self.client.aclose()
+
+    def retire_and_recover(self):
+        """Last lease, under the runtime guard. No replay, polling restart or retry."""
+        start = time.monotonic()
+        r = self.runtime
+        old = r._child
+        stage = "ownership"
+        replacement = None
+        try:
+            self.verify()
+            if (r._gateway.gateway is not self or len(r._locks) != 2
+                    or any(lock.closed or not os.path.samestat(os.fstat(lock.fileno()), os.stat(lock.name))
+                           for lock in r._locks)):
+                raise RuntimeError
+            stage = "retirement"
+            r.stop()
+            if old.poll() is None or r._locks or r._child is not None:
+                raise RuntimeError
+            self.events.append("owner retired")
+            # An unreaped runner in the retired child's process group blocks restart.
+            try:
+                os.killpg(old.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise RuntimeError
+            if self.draining:
+                return
+            stage = "restart cooldown"
+            if start < self._next_restart:
+                raise RuntimeError
+            self._next_restart = start + 30
+            stage = "owner startup"
+            if self.draining:
+                return
+            state = r.start(timeout=8, install_missing=False)
+            replacement = r._child
+            stage = "replacement identity"
+            if (self.draining or state["generation"] == self.generation
+                    or state["version"] != self.version or state["origin"] != self.origin):
+                raise RuntimeError
+            stage = "installed model pins"
+            rows = [m for m in r.adapter().models() if m["name"] in self.allowed]
+            if (len(rows) != len(self.allowed) or {m["name"]:m["digest"] for m in rows} != self.allowed
+                    or r.generation() != state["generation"] or self.draining):
+                raise RuntimeError
+            self.generation = state["generation"]
+            self.events.append("owner recovered")
+        except Exception:
+            self.draining = True
+            self.events.append("manual recovery required: " + stage)
+            if replacement is not None and r._child is replacement:
+                r.stop()
+        finally:
+            self.recovery_seconds = time.monotonic() - start
+            self.recovering = False
 
     async def metadata(self, tag=None):
         method, path, args = ("POST", "/api/show", {"json": {"model": tag}}) if tag else (
@@ -104,9 +195,10 @@ class Gateway:
 
     async def exchange(self, scope, receive, send):
         path = scope["path"]
-        started = pending = expired = False
+        started = terminal = pending = expired = disconnected = False
+        generation = self.generation
         lease = None
-        watcher = upstream = None
+        watcher = upstream = dispatch = None
         sse = path == CHAT
 
         async def begin(status, mime):
@@ -116,6 +208,13 @@ class Gateway:
                             headers=[(b"content-type", mime), (b"cache-control", b"no-store")]))
 
         async def emit(data, more=False):
+            nonlocal terminal
+            if terminal:
+                return
+            terminal = not more
+            if terminal and watcher:
+                # Completing the ASGI body itself can wake receive() with disconnect.
+                watcher.cancel()
             await send(dict(type="http.response.body", body=data, more_body=more))
 
         async def reply(status, obj=None):
@@ -129,9 +228,11 @@ class Gateway:
             await emit(obj if isinstance(obj, bytes) else json.dumps(obj).encode())
 
         async def disconnect(task):
+            nonlocal disconnected
             while True:
                 if (await receive())["type"] == "http.disconnect":
                     self.events.append("client disconnected")
+                    disconnected = True
                     task.cancel()
                     return
 
@@ -149,7 +250,7 @@ class Gateway:
         if len(self.hits) >= self.rate:
             return await reply(429)
         self.hits.append(now)
-        if self.draining or self.outstanding >= self.limit + self.queue:
+        if self.draining or self.recovering or self.outstanding >= self.limit + self.queue:
             return await reply(503)
         self.outstanding += 1
         try:
@@ -174,7 +275,7 @@ class Gateway:
                 except (ValueError, TypeError, RecursionError):
                     return await reply(400)
                 watcher = asyncio.create_task(disconnect(asyncio.current_task()))
-                lease = Lease(self)
+                lease = Lease(self, generation)
                 await lease.acquire()
                 try:
                     rows = await self.inventory(lease)
@@ -214,6 +315,9 @@ class Gateway:
                         return await reply(400)
                     await lease.call(self.verify)
                 pending = path != "/api/show"
+                if pending:
+                    self.dispatches += 1
+                    dispatch = self.dispatches
                 stream = pending and body.get("stream", not sse)
                 async with self.client.stream("POST", path, content=bytes(raw),
                                               headers={"content-type": "application/json"}) as upstream:
@@ -238,6 +342,8 @@ class Gateway:
                         await emit(chunk, not done)
         except asyncio.CancelledError:
             self.events.append("cancellation requested")
+            if not disconnected or asyncio.current_task().cancelling() > 1:
+                raise
         except (TimeoutError, httpx.TimeoutException):
             expired = True
             await reply(504)
@@ -248,8 +354,13 @@ class Gateway:
         finally:
             if watcher:
                 watcher.cancel()
-            if upstream is not None and upstream.is_closed:
-                self.events.append("upstream response closed")
+            if upstream is not None:
+                if upstream.is_closed and getattr(upstream.stream, "complete", True):
+                    if dispatch:
+                        self.closed_dispatch = dispatch
+                    self.events.append("upstream response closed")
+                else:
+                    self.lane.fail()
             if lease is None:
                 self.outstanding -= 1
             else:
@@ -259,6 +370,8 @@ class Gateway:
                 # The FIFO worker reconciles late transitions even after ASGI cancellation.
                 if not asyncio.current_task().cancelling() and not pending and not expired:
                     await asyncio.wait([cleanup], timeout=.01)
+            if watcher:
+                await asyncio.gather(watcher, return_exceptions=True)
 
 
 class Worker:
@@ -267,6 +380,7 @@ class Worker:
         self.gateway = gateway
         self.socket = socket.socket()
         try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.socket.bind(("127.0.0.1", port))
             self.port = self.socket.getsockname()[1]
@@ -299,10 +413,10 @@ class Worker:
             raise RuntimeError("Gateway still draining")
 
 
-def start_gateway(runtime):
+def start_gateway(runtime, *, credential=None):
     """Read only gateway settings. Never reuse a router or Ollama credential."""
-    key = os.getenv("GATEWAY_API_KEY", "")
-    if key in (os.getenv("ROUTER_API_KEY"), os.getenv("OLLAMA_API_KEY")):
+    key = os.getenv("GATEWAY_API_KEY", "") if credential is None else credential
+    if key in (os.getenv("ROUTER_API_KEY"), os.getenv("OLLAMA_API_KEY"), os.getenv("NGROK_AUTHTOKEN"), os.getenv("NGROK_TOKEN")):
         raise ValueError("Use separate credentials")
     try:
         models = decode(os.environ["GATEWAY_ALLOWED_MODELS"].encode())

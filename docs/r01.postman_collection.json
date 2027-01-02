@@ -1,0 +1,936 @@
+{
+  "info": {
+    "name": "P0.5 R01 direct API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "tag",
+      "value": ""
+    },
+    {
+      "key": "digest",
+      "value": ""
+    },
+    {
+      "key": "base_url",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Preflight without inference",
+      "item": [
+        {
+          "name": "Liveness",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/health",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.test(\"Response contract\", () => {",
+                  "      const data = pm.response.json();",
+                  "      pm.expect(data.alive).to.eql(true);",
+                  "    });",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Reject missing credential",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "Installed model only",
+      "item": [
+        {
+          "name": "Verify model pin",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.test(\"Response contract\", () => {",
+                  "      const data = pm.response.json();",
+                  "      pm.expect(data.models[pm.variables.get(\"tag\")]).to.eql(pm.variables.get(\"digest\"));",
+                  "    });",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Discover alias target",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/v1/models",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.test(\"Response contract\", () => {",
+                  "      const data = pm.response.json();",
+                  "      pm.expect(data.data.filter(m => m.id === pm.variables.get(\"tag\")).map(m => m.digest)).to.eql([pm.variables.get(\"digest\")]);",
+                  "    });",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Native chat",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/chat",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"options\": {\n    \"num_predict\": 128,\n    \"temperature\": 0\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const sse = false, stream = false;",
+                  "    let valid = false, reason, visible = '';",
+                  "    pm.test('Protocol and identity', () => {",
+                  "        const requireThat = x => pm.expect(!!x).to.eql(true);",
+                  "        requireThat(pm.response.headers.get('Content-Type').split(';')[0].trim() === 'application/json');",
+                  "        let events = [], usage;",
+                  "        if (stream) {",
+                  "            const raw = pm.response.text().replace(/\\r\\n/g,'\\n');",
+                  "            const delimiter = sse ? '\\n\\n' : '\\n';",
+                  "            requireThat(raw.endsWith(delimiter));",
+                  "            let frames = raw.slice(0, -delimiter.length).split(delimiter);",
+                  "            if (sse) {",
+                  "                frames = frames.map(line => {",
+                  "                    requireThat(/^data:[^\\n]*$/.test(line));",
+                  "                    return line.slice(5).trim();",
+                  "                });",
+                  "                requireThat(frames.pop() === '[DONE]');",
+                  "            }",
+                  "            events = frames.map(x => JSON.parse(x));",
+                  "        } else events = [pm.response.json()];",
+                  "        events.forEach((x, index) => {",
+                  "            requireThat(!('error' in x) && x.model === pm.variables.get('tag'));",
+                  "            let msg;",
+                  "            if (sse) {",
+                  "                if (x.usage) {",
+                  "                    requireThat(!usage);",
+                  "                    usage = x.usage;",
+                  "                }",
+                  "                if (stream && x.choices.length === 0) {",
+                  "                    requireThat(reason && x.usage);",
+                  "                    return;",
+                  "                }",
+                  "                requireThat(!reason && x.choices.length === 1 && x.choices[0].index === 0);",
+                  "                const c = x.choices[0];",
+                  "                reason = c.finish_reason;",
+                  "                msg = stream ? c.delta : c.message;",
+                  "            } else {",
+                  "                requireThat(x.done === (index === events.length - 1));",
+                  "                if (x.done) reason = x.done_reason;",
+                  "                msg = x.message || (x.done && index > 0 ? {} : null);",
+                  "            }",
+                  "            requireThat(msg && !msg.tool_calls?.length && (msg.content == null || typeof msg.content === 'string'));",
+                  "            visible += msg.content || '';",
+                  "        });",
+                  "        requireThat(['stop','length'].includes(reason));",
+                  "        if (sse && stream) {",
+                  "            requireThat(usage && Number.isInteger(usage.prompt_tokens) && usage.prompt_tokens > 0);",
+                  "            requireThat(Number.isInteger(usage.completion_tokens) && usage.completion_tokens >= 0);",
+                  "            requireThat(usage.total_tokens === usage.prompt_tokens + usage.completion_tokens);",
+                  "        }",
+                  "        valid = true;",
+                  "    });",
+                  "    if (valid) {",
+                  "        pm.test('Normal completion within budget', () => pm.expect(reason).to.eql('stop'));",
+                  "        pm.test('Exact visible PING', () => pm.expect(reason === 'stop' && visible.trim() === 'PING').to.eql(true));",
+                  "    } else {",
+                  "        pm.test.skip('BLOCKED completion and PING', () => {});",
+                  "    }",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Chat Completions",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/v1/chat/completions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"max_tokens\": 128,\n  \"temperature\": 0\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const sse = true, stream = false;",
+                  "    let valid = false, reason, visible = '';",
+                  "    pm.test('Protocol and identity', () => {",
+                  "        const requireThat = x => pm.expect(!!x).to.eql(true);",
+                  "        requireThat(pm.response.headers.get('Content-Type').split(';')[0].trim() === 'application/json');",
+                  "        let events = [], usage;",
+                  "        if (stream) {",
+                  "            const raw = pm.response.text().replace(/\\r\\n/g,'\\n');",
+                  "            const delimiter = sse ? '\\n\\n' : '\\n';",
+                  "            requireThat(raw.endsWith(delimiter));",
+                  "            let frames = raw.slice(0, -delimiter.length).split(delimiter);",
+                  "            if (sse) {",
+                  "                frames = frames.map(line => {",
+                  "                    requireThat(/^data:[^\\n]*$/.test(line));",
+                  "                    return line.slice(5).trim();",
+                  "                });",
+                  "                requireThat(frames.pop() === '[DONE]');",
+                  "            }",
+                  "            events = frames.map(x => JSON.parse(x));",
+                  "        } else events = [pm.response.json()];",
+                  "        events.forEach((x, index) => {",
+                  "            requireThat(!('error' in x) && x.model === pm.variables.get('tag'));",
+                  "            let msg;",
+                  "            if (sse) {",
+                  "                if (x.usage) {",
+                  "                    requireThat(!usage);",
+                  "                    usage = x.usage;",
+                  "                }",
+                  "                if (stream && x.choices.length === 0) {",
+                  "                    requireThat(reason && x.usage);",
+                  "                    return;",
+                  "                }",
+                  "                requireThat(!reason && x.choices.length === 1 && x.choices[0].index === 0);",
+                  "                const c = x.choices[0];",
+                  "                reason = c.finish_reason;",
+                  "                msg = stream ? c.delta : c.message;",
+                  "            } else {",
+                  "                requireThat(x.done === (index === events.length - 1));",
+                  "                if (x.done) reason = x.done_reason;",
+                  "                msg = x.message || (x.done && index > 0 ? {} : null);",
+                  "            }",
+                  "            requireThat(msg && !msg.tool_calls?.length && (msg.content == null || typeof msg.content === 'string'));",
+                  "            visible += msg.content || '';",
+                  "        });",
+                  "        requireThat(['stop','length'].includes(reason));",
+                  "        if (sse && stream) {",
+                  "            requireThat(usage && Number.isInteger(usage.prompt_tokens) && usage.prompt_tokens > 0);",
+                  "            requireThat(Number.isInteger(usage.completion_tokens) && usage.completion_tokens >= 0);",
+                  "            requireThat(usage.total_tokens === usage.prompt_tokens + usage.completion_tokens);",
+                  "        }",
+                  "        valid = true;",
+                  "    });",
+                  "    if (valid) {",
+                  "        pm.test('Normal completion within budget', () => pm.expect(reason).to.eql('stop'));",
+                  "        pm.test('Exact visible PING', () => pm.expect(reason === 'stop' && visible.trim() === 'PING').to.eql(true));",
+                  "    } else {",
+                  "        pm.test.skip('BLOCKED completion and PING', () => {});",
+                  "    }",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Reject unsupported budget",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/v1/chat/completions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"max_completion_tokens\": 128\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Recheck model pin",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.test(\"Response contract\", () => {",
+                  "      const data = pm.response.json();",
+                  "      pm.expect(data.models[pm.variables.get(\"tag\")]).to.eql(pm.variables.get(\"digest\"));",
+                  "    });",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "Extended checks",
+      "item": [
+        {
+          "name": "Invalid credential",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer invalid"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Query forbidden",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready?test=1",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Unlisted model",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/chat",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"unlisted:0\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": false,\n  \"options\": {\n    \"num_predict\": 128,\n    \"temperature\": 0\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "No pull route",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/pull",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Malformed JSON",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/chat",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Native NDJSON",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/chat",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": true,\n  \"options\": {\n    \"num_predict\": 768,\n    \"temperature\": 0\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const sse = false, stream = true;",
+                  "    let valid = false, reason, visible = '';",
+                  "    pm.test('Protocol and identity', () => {",
+                  "        const requireThat = x => pm.expect(!!x).to.eql(true);",
+                  "        requireThat(pm.response.headers.get('Content-Type').split(';')[0].trim() === 'application/x-ndjson');",
+                  "        let events = [], usage;",
+                  "        if (stream) {",
+                  "            const raw = pm.response.text().replace(/\\r\\n/g,'\\n');",
+                  "            const delimiter = sse ? '\\n\\n' : '\\n';",
+                  "            requireThat(raw.endsWith(delimiter));",
+                  "            let frames = raw.slice(0, -delimiter.length).split(delimiter);",
+                  "            if (sse) {",
+                  "                frames = frames.map(line => {",
+                  "                    requireThat(/^data:[^\\n]*$/.test(line));",
+                  "                    return line.slice(5).trim();",
+                  "                });",
+                  "                requireThat(frames.pop() === '[DONE]');",
+                  "            }",
+                  "            events = frames.map(x => JSON.parse(x));",
+                  "        } else events = [pm.response.json()];",
+                  "        events.forEach((x, index) => {",
+                  "            requireThat(!('error' in x) && x.model === pm.variables.get('tag'));",
+                  "            let msg;",
+                  "            if (sse) {",
+                  "                if (x.usage) {",
+                  "                    requireThat(!usage);",
+                  "                    usage = x.usage;",
+                  "                }",
+                  "                if (stream && x.choices.length === 0) {",
+                  "                    requireThat(reason && x.usage);",
+                  "                    return;",
+                  "                }",
+                  "                requireThat(!reason && x.choices.length === 1 && x.choices[0].index === 0);",
+                  "                const c = x.choices[0];",
+                  "                reason = c.finish_reason;",
+                  "                msg = stream ? c.delta : c.message;",
+                  "            } else {",
+                  "                requireThat(x.done === (index === events.length - 1));",
+                  "                if (x.done) reason = x.done_reason;",
+                  "                msg = x.message || (x.done && index > 0 ? {} : null);",
+                  "            }",
+                  "            requireThat(msg && !msg.tool_calls?.length && (msg.content == null || typeof msg.content === 'string'));",
+                  "            visible += msg.content || '';",
+                  "        });",
+                  "        requireThat(['stop','length'].includes(reason));",
+                  "        if (sse && stream) {",
+                  "            requireThat(usage && Number.isInteger(usage.prompt_tokens) && usage.prompt_tokens > 0);",
+                  "            requireThat(Number.isInteger(usage.completion_tokens) && usage.completion_tokens >= 0);",
+                  "            requireThat(usage.total_tokens === usage.prompt_tokens + usage.completion_tokens);",
+                  "        }",
+                  "        valid = true;",
+                  "    });",
+                  "    if (valid) {",
+                  "        pm.test('Normal completion within budget', () => pm.expect(reason).to.eql('stop'));",
+                  "        pm.test('Exact visible PING', () => pm.expect(reason === 'stop' && visible.trim() === 'PING').to.eql(true));",
+                  "    } else {",
+                  "        pm.test.skip('BLOCKED completion and PING', () => {});",
+                  "    }",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "OpenAI SSE",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/v1/chat/completions",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{tag}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply only PING.\"\n    }\n  ],\n  \"stream\": true,\n  \"max_tokens\": 768,\n  \"temperature\": 0,\n  \"stream_options\": {\n    \"include_usage\": true\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    const sse = true, stream = true;",
+                  "    let valid = false, reason, visible = '';",
+                  "    pm.test('Protocol and identity', () => {",
+                  "        const requireThat = x => pm.expect(!!x).to.eql(true);",
+                  "        requireThat(pm.response.headers.get('Content-Type').split(';')[0].trim() === 'text/event-stream');",
+                  "        let events = [], usage;",
+                  "        if (stream) {",
+                  "            const raw = pm.response.text().replace(/\\r\\n/g,'\\n');",
+                  "            const delimiter = sse ? '\\n\\n' : '\\n';",
+                  "            requireThat(raw.endsWith(delimiter));",
+                  "            let frames = raw.slice(0, -delimiter.length).split(delimiter);",
+                  "            if (sse) {",
+                  "                frames = frames.map(line => {",
+                  "                    requireThat(/^data:[^\\n]*$/.test(line));",
+                  "                    return line.slice(5).trim();",
+                  "                });",
+                  "                requireThat(frames.pop() === '[DONE]');",
+                  "            }",
+                  "            events = frames.map(x => JSON.parse(x));",
+                  "        } else events = [pm.response.json()];",
+                  "        events.forEach((x, index) => {",
+                  "            requireThat(!('error' in x) && x.model === pm.variables.get('tag'));",
+                  "            let msg;",
+                  "            if (sse) {",
+                  "                if (x.usage) {",
+                  "                    requireThat(!usage);",
+                  "                    usage = x.usage;",
+                  "                }",
+                  "                if (stream && x.choices.length === 0) {",
+                  "                    requireThat(reason && x.usage);",
+                  "                    return;",
+                  "                }",
+                  "                requireThat(!reason && x.choices.length === 1 && x.choices[0].index === 0);",
+                  "                const c = x.choices[0];",
+                  "                reason = c.finish_reason;",
+                  "                msg = stream ? c.delta : c.message;",
+                  "            } else {",
+                  "                requireThat(x.done === (index === events.length - 1));",
+                  "                if (x.done) reason = x.done_reason;",
+                  "                msg = x.message || (x.done && index > 0 ? {} : null);",
+                  "            }",
+                  "            requireThat(msg && !msg.tool_calls?.length && (msg.content == null || typeof msg.content === 'string'));",
+                  "            visible += msg.content || '';",
+                  "        });",
+                  "        requireThat(['stop','length'].includes(reason));",
+                  "        if (sse && stream) {",
+                  "            requireThat(usage && Number.isInteger(usage.prompt_tokens) && usage.prompt_tokens > 0);",
+                  "            requireThat(Number.isInteger(usage.completion_tokens) && usage.completion_tokens >= 0);",
+                  "            requireThat(usage.total_tokens === usage.prompt_tokens + usage.completion_tokens);",
+                  "        }",
+                  "        valid = true;",
+                  "    });",
+                  "    if (valid) {",
+                  "        pm.test('Normal completion within budget', () => pm.expect(reason).to.eql('stop'));",
+                  "        pm.test('Exact visible PING', () => pm.expect(reason === 'stop' && visible.trim() === 'PING').to.eql(true));",
+                  "    } else {",
+                  "        pm.test.skip('BLOCKED completion and PING', () => {});",
+                  "    }",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Recheck model pin",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ready",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{gateway_key}}"
+              },
+              {
+                "key": "ngrok-skip-browser-warning",
+                "value": "1"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.test(\"Response contract\", () => {",
+                  "      const data = pm.response.json();",
+                  "      pm.expect(data.models[pm.variables.get(\"tag\")]).to.eql(pm.variables.get(\"digest\"));",
+                  "    });",
+                  "} else {",
+                  "    pm.test.skip('BLOCKED dependent checks', () => {});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (pm.variables.get(\"base_url\") !== \"http://127.0.0.1:8000\" && !/^https:\\/\\/[a-z0-9-]+\\.ngrok-free\\.(app|dev)$/i.test(pm.variables.get(\"base_url\")||\"\")) { pm.execution.skipRequest(); throw Error(\"Check loopback or free ngrok HTTPS origin, no trailing slash\"); }"
+        ]
+      }
+    }
+  ]
+}

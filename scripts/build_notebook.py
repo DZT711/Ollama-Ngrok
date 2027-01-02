@@ -87,3 +87,10 @@ if __name__ == '__main__':
             raise SystemExit(f'{name} has drifted')
         if result != raw:
             path.write_bytes(result)
+    from gateway_notebook import render_gateway
+    path = ROOT / "gateway.ipynb"
+    result = render_gateway(ROOT, bundle(server=True)).encode()
+    if not path.exists() or result != path.read_bytes():
+        if args.check:
+            raise SystemExit("gateway has drifted")
+        path.write_bytes(result)

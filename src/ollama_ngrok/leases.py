@@ -3,7 +3,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
-from .lifecycle import abandoned
+from .lifecycle import abandoned, Runtime
 
 
 class OwnerLane:
@@ -29,8 +29,10 @@ class OwnerLane:
 
 
 class Lease:
-    def __init__(self, gateway):
+    def __init__(self, gateway, generation=None):
         self.gateway = gateway
+        self.generation = generation or gateway.generation
+        self._finished = None
         self.lane = gateway.lane
         self.cancelled = threading.Event()
         self.state = None
@@ -52,7 +54,7 @@ class Lease:
         return await loop.run_in_executor(self.lane.pool, self._run, fn, args)
 
     def _transition(self, operation, state):
-        operation(self.gateway.generation)
+        operation(self.generation)
         self.state = state
 
     async def acquire(self):
@@ -65,16 +67,21 @@ class Lease:
     def _release(self, uncertain):
         # Only this worker touches state. A running transition always finishes first.
         runtime = self.gateway.runtime
-        if self.state == "active":
+        if self.state and isinstance(runtime, Runtime):
+            runtime.release_gateway(self.gateway, self.generation, uncertain, self.state == "queued")
+        elif self.state == "active":
             runtime.release(uncertain)
         elif self.state == "queued":
             runtime.release(queued=True)
         self.state = None
 
     def finish(self, uncertain):
+        if self._finished is not None:
+            return self._finished
         self.cancelled.set()
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(self.lane.pool, self._release, uncertain)
+        self._finished = future
         self.lane.cleanups.add(future)
         timer = loop.call_later(self.lane.grace, self.lane.fail)
 

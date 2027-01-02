@@ -27,3 +27,6 @@ build/
 /.roo/
 /.tabnine/
 /.vibe/
+
+# Sanitized qualification exports remain local.
+gateway-r01-*.json

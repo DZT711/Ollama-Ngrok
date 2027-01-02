@@ -67,6 +67,7 @@ class Runtime:
         self._child = self._state = None
         self._guard = threading.RLock()
         self._stopping = False
+        self._recovery = None
 
         self.active = self.queued = 0
         self._inventory_revision = 0
@@ -145,6 +146,17 @@ class Runtime:
             self.queued -= 1
             self.active += 1
 
+    def release_gateway(self, gateway, generation, uncertain, queued):
+        """Only a cancelled inference on our registered gateway can request a restart."""
+        with self._guard:
+            if not self._state or self._state["generation"] != generation:
+                raise RuntimeError("Stale lease")
+            if (uncertain and not queued and not self.quarantined
+                    and getattr(getattr(self, "_gateway", None), "gateway", None) is gateway):
+                self._recovery = gateway
+                gateway.recovering = True
+            self.release(uncertain, queued=queued)
+
     def release(self, uncertain=False, *, queued=False):
         with self._guard:
             if (self.queued if queued else self.active) <= 0:
@@ -157,7 +169,11 @@ class Runtime:
             self.quarantined |= uncertain
             if self.quarantined and not (self.active or self.queued):
                 self._log("uncertain completion, retiring owner")
-                self.stop()
+                gateway, self._recovery = self._recovery, None
+                if gateway is None:
+                    self.stop()
+                else:
+                    gateway.retire_and_recover()
 
     def _idle(self):
         if self.active or self.queued:
